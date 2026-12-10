@@ -3,7 +3,7 @@ import { computed, ref } from 'vue';
 import Window from '../components/Window.vue'
 
 import { useTierlist } from '../store';
-import { pokemonNames, findPokemonName, getSpeciesRootName, hasAlternativeMoveType } from '../utils/pokemon';
+import { pokemonNames, findPokemonName, getSpeciesRootName, isRankedApart } from '../utils/pokemon';
 import { generations, getNationalDexNumber, getSpeciesGeneration } from '../utils/pokemon/generations';
 import { getEvolutionLines, lineFinal, lineGeneration, lineNewest } from '../utils/pokemon/evolution-lines';
 
@@ -224,7 +224,7 @@ const unassignedEntries = computed(() => {
     const assigned = tierlist.rosterSpecies;
     if (!assigned) return [];
     return Object.keys(tierlist.activeTierlist.entries)
-        .filter(name => !hasAlternativeMoveType(name) && !assigned.has(getSpeciesRootName(name)));
+        .filter(name => !isRankedApart(name) && !assigned.has(getSpeciesRootName(name)));
 });
 </script>
 

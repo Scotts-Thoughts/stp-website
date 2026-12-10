@@ -2,7 +2,9 @@
 import { computed, ref, watch } from 'vue'
 import { useGlobal, useWorkspace, useTierlist } from '../store';
 import { resolvePokemonImagePath } from '../utils/pokemon/images';
-import { getBaseSpeciesName, getAlternativeMoveType, removeAlternativeMoveType } from '../utils/pokemon';
+import { getBaseSpeciesName, getAlternativeMoveType, removeAlternativeMoveType, getSpeciesRootName, isShiny } from '../utils/pokemon';
+import { NATIONAL_DEX } from '../utils/pokemon/national-dex';
+import { shinyPictureUrl, shinyPaletteKey } from '../utils/pokemon/shiny/shinyArt';
 
 const props = withDefaults(defineProps<{
     pokemon: string,
@@ -50,6 +52,21 @@ const imagePath = computed(() => resolvePokemonImagePath(
     tierlist.activeTierlist.game,
     imageError.value,
 ));
+
+// A shiny run ("Blastoise-shiny") shows the official shiny artwork, or else its picture recoloured
+// into the game's shiny colours. Until that's ready, the regular picture shows.
+const shinySrc = ref<string | null>(null);
+watch([imagePath, displayed, () => tierlist.activeTierlist.game], ([path, name, game], _old, onCleanup) => {
+    shinySrc.value = null;
+    if (!isShiny(name)) return;
+    const dex = NATIONAL_DEX[getSpeciesRootName(name)];
+    if (!dex) return;
+    let current = true;
+    onCleanup(() => { current = false; });
+    void shinyPictureUrl(path, dex, shinyPaletteKey(game)).then(url => {
+        if (current) shinySrc.value = url;
+    });
+}, { immediate: true });
 
 function onImageError() {
     // If form-specific image fails, try base species name
@@ -106,7 +123,7 @@ const alternativeMoveIcon = computed(() => {
     >
         <div class="wrapper">
             <img v-if="!global.hidden" 
-                :src="imagePath"
+                :src="shinySrc ?? imagePath"
                 @error="onImageError"
                 :class="{
                     'pkmn-image': true,

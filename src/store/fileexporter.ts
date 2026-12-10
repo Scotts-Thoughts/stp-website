@@ -6,6 +6,8 @@ import { defineStore } from 'pinia';
 import { useTierlist } from '.';
 import Result from '../utils/result';
 import { isElectron } from '../utils/electron-fs';
+import { shinyArtSettled } from '../utils/pokemon/shiny/shinyArt';
+import { buildCaptureOpts, buildFontEmbedCSS, captureStill } from '../utils/video-recorder';
 
 
 export const useFileExporter = defineStore("file-exporter", () => {
@@ -177,6 +179,11 @@ export const useFileExporter = defineStore("file-exporter", () => {
                     originalStyle: string;
                 }> = [];
                 
+                // The tierlist itself is painted by captureStill, exactly like the change-animation
+                // stills and the video frames; only what floats over it (popouts, table) is rendered
+                // here. Anything else (the timeline) is rendered here whole.
+                const isTierlist = root.querySelector(':scope > .tier-list') !== null;
+
                 // Create a wrapper container that will hold everything for export
                 const exportWrapper = document.createElement('div');
                 exportWrapper.style.position = 'relative';
@@ -191,7 +198,7 @@ export const useFileExporter = defineStore("file-exporter", () => {
                 const rootClone = root.cloneNode(true) as HTMLElement;
                 // Ensure exporting class is applied
                 rootClone.classList.add('exporting');
-                exportWrapper.appendChild(rootClone);
+                if (!isTierlist) exportWrapper.appendChild(rootClone);
                 
                 // Append wrapper to body temporarily so we can measure positions
                 exportWrapper.style.position = 'fixed';
@@ -202,46 +209,6 @@ export const useFileExporter = defineStore("file-exporter", () => {
                 
                 // Wait for the cloned root to layout
                 await new Promise(resolve => requestAnimationFrame(resolve));
-
-                // Preserve each tier's current horizontal scroll position. cloneNode() resets a
-                // scroll container's scrollLeft to 0, and html-to-image ignores scrollLeft anyway,
-                // so we replicate the scroll by shifting the row's first flex child with a negative
-                // margin (same technique the scroll-video recorder uses). We also add the left
-                // edge-fade overlay for scrolled tiers (the `.exporting` CSS hides the real one),
-                // so a scrolled export looks the same as on screen / in the scroll video.
-                {
-                    const liveRows = root.querySelectorAll('.entry-row');
-                    const cloneRows = rootClone.querySelectorAll('.entry-row');
-                    const count = Math.min(liveRows.length, cloneRows.length);
-                    for (let i = 0; i < count; i++) {
-                        const scrollLeft = (liveRows[i] as HTMLElement).scrollLeft;
-                        if (scrollLeft <= 0) continue;
-                        const firstChild = cloneRows[i].firstElementChild as HTMLElement | null;
-                        if (firstChild) {
-                            const baseMargin = parseFloat(getComputedStyle(firstChild).marginLeft) || 0;
-                            firstChild.style.marginLeft = (baseMargin - scrollLeft) + 'px';
-                        }
-                        // Left edge-fade (inline styles mirror `.fade-left` in TierList.vue; the
-                        // scoped CSS won't apply to a manually-created element). Fades in over 60px.
-                        const wrapper = cloneRows[i].parentElement;
-                        if (wrapper) {
-                            const fade = document.createElement('div');
-                            fade.style.cssText = [
-                                'position: absolute',
-                                'top: 0',
-                                'bottom: 0',
-                                'left: 0',
-                                'width: 60px',
-                                'pointer-events: none',
-                                'z-index: 5',
-                                'border-radius: 11px 0 0 11px',
-                                'background: linear-gradient(to right, rgba(28, 28, 28, 1) 0%, rgba(28, 28, 28, 0) 100%)',
-                                'opacity: ' + String(Math.min(scrollLeft / 60, 1)),
-                            ].join('; ');
-                            wrapper.appendChild(fade);
-                        }
-                    }
-                }
 
                 // Clone and position teleported elements
                 [...tableWindows, ...visiblePopovers].forEach((element) => {
@@ -337,49 +304,20 @@ export const useFileExporter = defineStore("file-exporter", () => {
                     // (1.05em, 1, normal) to absolute pixels shifts text vertically
                 });
                 
+                // Shiny runs' pictures are recoloured in the background; don't export one half done.
+                await shinyArtSettled();
                 // Wait for layout to settle after style changes
                 await new Promise(resolve => requestAnimationFrame(resolve));
                 await new Promise(resolve => setTimeout(resolve, 50));
                 
                 // Export options - ensure fonts are included
-                // Build font CSS with embedded base64 fonts for reliable export
-                let fontEmbedCSS = '';
-                try {
-                    const base = import.meta.env.BASE_URL || '/';
-                    const fontFiles = [
-                        { family: 'Teko', url: `${base}fonts/Teko-Bold.ttf` },
-                        { family: 'play', url: `${base}fonts/Play-Bold.ttf` },
-                        { family: 'oseb', url: `${base}fonts/OpenSans-ExtraBold.ttf` },
-                        { family: 'osb', url: `${base}fonts/Play-Bold.ttf` },
-                        { family: 'titan', url: `${base}fonts/TitanOne-Regular.ttf` },
-                    ];
-                    const fontPromises = fontFiles.map(async ({ family, url }) => {
-                        const response = await fetch(url);
-                        const blob = await response.blob();
-                        const dataUrl = await new Promise<string>((resolve) => {
-                            const reader = new FileReader();
-                            reader.onloadend = () => resolve(reader.result as string);
-                            reader.readAsDataURL(blob);
-                        });
-                        return `@font-face { font-family: '${family}'; src: url(${dataUrl}) format('truetype'); }`;
-                    });
-                    fontEmbedCSS = (await Promise.all(fontPromises)).join('\n');
-                } catch (e) {
-                    // Fall back to letting html-to-image handle fonts
-                }
+                const captureOpts = buildCaptureOpts(await buildFontEmbedCSS());
+                const dataUrl = isTierlist
+                    ? await captureStill(root, captureOpts, exportWrapper.childElementCount > 0 ? exportWrapper : undefined)
+                    : await htmlToImage.toPng(exportWrapper, { ...captureOpts, cacheBust: true, pixelRatio: scale });
 
-                const exportOptions = {
-                    backgroundColor: "transparent",
-                    cacheBust: true,
-                    pixelRatio: scale,
-                    skipFonts: true, // We handle fonts ourselves via fontEmbedCSS
-                    ...(fontEmbedCSS ? { fontEmbedCSS } : { skipFonts: false, preferredFontFormat: 'truetype' as const }),
-                };
-                
                 if (isElectron() && window.electronDialog && electronExportPath.value) {
                     // Use Electron's file system
-                    const dataUrl = await htmlToImage.toPng(exportWrapper, exportOptions);
-                    
                     const result = await window.electronDialog.saveFile(electronExportPath.value, filename, dataUrl);
                     if (!result.success) {
                         cb?.("Failed to write file: " + result.error, "error");
@@ -389,15 +327,7 @@ export const useFileExporter = defineStore("file-exporter", () => {
                 } else {
                     // Use browser file system
                     const fs = filesystem.value!;
-                    const blob = await htmlToImage.toBlob(exportWrapper, exportOptions);
-        
-                    if (blob) {
-                        await fs.write(filename, blob);
-                    } else {
-                        cb?.("Failed to export", "error");
-                        exportInProgress.value = false;
-                        return;
-                    }
+                    await fs.write(filename, await (await fetch(dataUrl)).blob());
                 }
     
                 const timeEnd = performance.now();

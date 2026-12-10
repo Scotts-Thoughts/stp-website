@@ -87,3 +87,15 @@ button.big:hover {
     background: transparent;
     border-radius: 20px;
 }
+
+/* Play as one family with both weights, for graphics styled like the Battle Simulator's exports */
+@font-face {
+    src: url(/fonts/Play-Regular.ttf) format('truetype');
+    font-family: stp-play;
+    font-weight: 400;
+}
+@font-face {
+    src: url(/fonts/Play-Bold.ttf) format('truetype');
+    font-family: stp-play;
+    font-weight: 700;
+}

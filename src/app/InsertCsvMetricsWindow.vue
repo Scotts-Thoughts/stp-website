@@ -3,7 +3,7 @@ import { ref, watch, computed } from 'vue';
 import Window from '../components/Window.vue'
 import { useWorkspace, useGlobal, useReranking, useToast } from '../store';
 import { parseTime, parseGameTime, parseDate, currentDate } from '../utils/time';
-import { getBaseSpeciesName, appendAlternativeMoveType, findEntryName, findPokemonName, POKEMON_FORMS, buildFormName } from '../utils/pokemon';
+import { getBaseSpeciesName, appendAlternativeMoveType, appendShiny, findEntryName, findPokemonName, POKEMON_FORMS, buildFormName } from '../utils/pokemon';
 
 const props = defineProps<{
     visible: boolean
@@ -24,6 +24,8 @@ const duplicateWarning = ref<string>("");
 const runDate = ref<string>("");
 const pokemonForm = ref<string>("");
 const alternativeMoveType = ref<string>("");
+// A shiny run is its own entry ("Blastoise-shiny"), shown apart and not counted toward "Ranked".
+const shinyRun = ref<boolean>(false);
 
 // Editable metric values (populated from CSV, user can override)
 const editRealtime = ref<string>("");
@@ -53,6 +55,7 @@ function reset() {
     runDate.value = (props.initialFile && props.cachedDate) ? props.cachedDate : currentDate();
     pokemonForm.value = "";
     alternativeMoveType.value = "";
+    shinyRun.value = false;
     editRealtime.value = "";
     editGametime.value = "";
     editLevel.value = "";
@@ -102,7 +105,7 @@ const finalPokemonName = computed(() => {
     const altMoveType = alternativeMoveType.value ? (alternativeMoveType.value as 'egg-moves' | 'event-pokemon' | 'cross-generation') : null;
     // Stack onto the entry this Pokemon already has, however that entry is spelled
     const entries = useWorkspace().activeTierlist?.entries ?? {};
-    return findEntryName(appendAlternativeMoveType(name, altMoveType), entries);
+    return findEntryName(appendShiny(appendAlternativeMoveType(name, altMoveType), shinyRun.value), entries);
 });
 
 // Reset form when parsed data changes
@@ -355,6 +358,14 @@ async function importMetrics(force: boolean = false) {
                     <option value="cross-generation">Cross Generation</option>
                 </select>
             </div>
+
+            <div v-if="parsedData.length > 0">
+                <label class="shiny-toggle">
+                    <input type="checkbox" v-model="shinyRun" />
+                    <span>Shiny run</span>
+                    <span class="shiny-hint">listed apart with its shiny colours, not counted toward Ranked</span>
+                </label>
+            </div>
             
             <div v-if="errorMessage" style="color: #ff6b6b; font-size: 14px; padding: 8px; background: #ffe0e0; border-radius: 4px;">
                 {{ errorMessage }}
@@ -368,7 +379,7 @@ async function importMetrics(force: boolean = false) {
                 <h3>Final Row Data:</h3>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
                     <div style="grid-column: 1 / -1;">
-                        <label class="field-label">Pokemon{{ hasForms && pokemonForm ? ` (→ ${finalPokemonName})` : '' }}</label>
+                        <label class="field-label">Pokemon{{ (hasForms && pokemonForm) || shinyRun ? ` (→ ${finalPokemonName})` : '' }}</label>
                         <input class="field-input" v-model="editPokemonSpecies" placeholder="Pokemon name" />
                     </div>
                     <div>
@@ -435,6 +446,26 @@ button:disabled {
     background: #f0f0f0;
     color: #999;
     cursor: not-allowed;
+}
+
+.shiny-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.shiny-toggle input {
+    width: 16px;
+    height: 16px;
+    cursor: pointer;
+}
+
+.shiny-hint {
+    font-weight: normal;
+    font-size: 12px;
+    color: #999;
 }
 
 .field-label {

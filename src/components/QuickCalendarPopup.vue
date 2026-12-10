@@ -4,6 +4,13 @@ import { onClickOutside } from '@vueuse/core';
 
 import { useTierlist } from '../store';
 import { currentDate } from '../utils/time';
+import {
+    loadSchedulerProjects,
+    refreshSchedulerProjects,
+    schedulerReleasesForGame,
+} from '../utils/scheduler';
+import type { SchedulerProject } from '../utils/electron-fs';
+import SchedulerReleaseCalendar from './SchedulerReleaseCalendar.vue';
 
 const props = defineProps<{
     visible: boolean
@@ -20,6 +27,54 @@ const popupRef = ref<HTMLDivElement>();
 const currentMonth = ref(new Date());
 const selectedDate = ref<string>(tierlist.releaseDateTreshold);
 
+// Scheduler releases. Only when the scheduler hands us episodes of this tier list's game
+// (the Tier List Creator opened from the scheduler) does the popup show them on a larger
+// calendar. Everyone else has no scheduler, gets an empty list and the plain calendar.
+const schedulerProjects = ref<SchedulerProject[]>([]);
+const schedulerReleases = computed(() => {
+    try {
+        return schedulerReleasesForGame(schedulerProjects.value, tierlist.activeTierlist?.game ?? '');
+    } catch {
+        return [];
+    }
+});
+const schedulerMode = computed(() => schedulerReleases.value.length > 0);
+const schedulerGame = computed(() => tierlist.activeTierlist?.game ?? '');
+
+// The first of the month a YYYY-MM-DD date falls in, in local time.
+function monthOfDate(date: string): Date {
+    const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(date ?? '');
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, 1) : new Date();
+}
+
+function applySchedulerProjects(projects: SchedulerProject[]) {
+    const was = schedulerMode.value;
+    schedulerProjects.value = Array.isArray(projects) ? projects : [];
+    if (!was && schedulerMode.value) currentMonth.value = monthOfDate(selectedDate.value);
+}
+
+let schedulerLoad = 0;
+async function syncSchedulerReleases() {
+    const token = ++schedulerLoad;
+    try {
+        // What we already have first, so the calendar comes up at once, then a fresh
+        // read in case the schedule changed while the tier list was open.
+        const cached = await loadSchedulerProjects();
+        if (token !== schedulerLoad || !props.visible) return;
+        applySchedulerProjects(cached);
+        const fresh = await refreshSchedulerProjects();
+        if (token !== schedulerLoad || !props.visible) return;
+        applySchedulerProjects(fresh);
+    } catch {
+        // No scheduler: keep the plain calendar.
+    }
+}
+
+function selectDateString(dateString: string) {
+    selectedDate.value = dateString;
+    tierlist.releaseDateTreshold = dateString;
+}
+
 // Watch for visibility changes to sync with current filter
 watch(() => props.visible, async (visible) => {
     if (visible) {
@@ -30,6 +85,8 @@ watch(() => props.visible, async (visible) => {
         } else {
             currentMonth.value = new Date();
         }
+        if (schedulerMode.value) currentMonth.value = monthOfDate(tierlist.releaseDateTreshold);
+        syncSchedulerReleases();
         // Focus the popup to enable keyboard shortcuts
         await nextTick();
         popupRef.value?.focus();
@@ -95,14 +152,14 @@ function resetToCurrentDate() {
     const today = currentDate();
     selectedDate.value = today;
     tierlist.releaseDateTreshold = today;
-    currentMonth.value = new Date(today);
+    currentMonth.value = schedulerMode.value ? monthOfDate(today) : new Date(today);
 }
 
 function setToMaxDate() {
     const maxDate = '2099-01-01';
     selectedDate.value = maxDate;
     tierlist.releaseDateTreshold = maxDate;
-    currentMonth.value = new Date(maxDate);
+    currentMonth.value = schedulerMode.value ? monthOfDate(maxDate) : new Date(maxDate);
 }
 
 function handleKeydown(e: KeyboardEvent) {
@@ -133,6 +190,7 @@ function handleKeydown(e: KeyboardEvent) {
         <div 
             ref="popupRef" 
             class="quick-calendar-popup"
+            :class="{ 'scheduler-mode': schedulerMode }"
             @keydown="handleKeydown"
             tabindex="0"
         >
@@ -161,6 +219,10 @@ function handleKeydown(e: KeyboardEvent) {
                     </div>
                 </div>
                 
+                <div v-if="schedulerMode" class="scheduler-note">
+                    {{ schedulerGame }} releases from the scheduler. Click a day to filter to it.
+                </div>
+
                 <div class="calendar-container">
                     <div class="calendar-header">
                         <button class="nav-button" @click="previousMonth" title="Previous Month (A)">‹</button>
@@ -168,7 +230,15 @@ function handleKeydown(e: KeyboardEvent) {
                         <button class="nav-button" @click="nextMonth" title="Next Month (S)">›</button>
                     </div>
                     
-                    <div class="calendar-grid">
+                    <SchedulerReleaseCalendar
+                        v-if="schedulerMode"
+                        :month="currentMonth"
+                        :selected-date="selectedDate"
+                        :releases="schedulerReleases"
+                        :game="schedulerGame"
+                        @select="selectDateString"
+                    />
+                    <div v-else class="calendar-grid">
                         <div class="day-header">Su</div>
                         <div class="day-header">Mo</div>
                         <div class="day-header">Tu</div>
@@ -199,6 +269,20 @@ function handleKeydown(e: KeyboardEvent) {
 </template>
 
 <style scoped>
+/* Scheduler mode: room for the releases on each day. */
+.quick-calendar-popup.scheduler-mode {
+    width: min(980px, 94vw);
+    max-width: min(980px, 94vw);
+    max-height: 94vh;
+    overflow-y: auto;
+}
+
+.scheduler-note {
+    margin-top: 8px;
+    font-size: 12px;
+    color: #9a9a9a;
+}
+
 .quick-calendar-overlay {
     position: fixed;
     top: 0;

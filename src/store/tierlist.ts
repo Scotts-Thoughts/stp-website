@@ -7,7 +7,7 @@ import { currentDate, formatTimeFull, formatTimeHM, formatTimeHMS, parseDate } f
 
 import { getPokedexEntryNames, getPokemonData, getPokemonPokedexId, hasPokedexData, preloadPokedex } from "../utils/pokemon/pokedex";
 import { getSpeciesGeneration } from "../utils/pokemon/generations";
-import { getSpeciesRootName, hasAlternativeMoveType } from "../utils/pokemon";
+import { appendShiny, getSpeciesRootName, isRankedApart, isShiny, removeShiny } from "../utils/pokemon";
 import { lineFinal } from "../utils/pokemon/evolution-lines";
 import { resolveScheduledLabel } from "../utils/threshold-schedule";
 
@@ -664,12 +664,12 @@ export const useTierlist = defineStore("tierlist", () => {
 
     /**
      * How many entries with runs each line has (by its highest stage). Alternative move
-     * entries ("Vulpix-egg-moves") are ranked apart, so they don't count.
+     * entries ("Vulpix-egg-moves") and shiny runs are ranked apart, so they don't count.
      */
     const lineEntryCounts = computed(() => {
         const counts = new Map<string, number>();
         for (const [name, entry] of Object.entries(activeTierlist.value.entries)) {
-            if (!entry.attempts.length || hasAlternativeMoveType(name)) continue;
+            if (!entry.attempts.length || isRankedApart(name)) continue;
             const line = getEntryLine(name);
             if (line) counts.set(lineFinal(line), (counts.get(lineFinal(line)) ?? 0) + 1);
         }
@@ -684,6 +684,8 @@ export const useTierlist = defineStore("tierlist", () => {
      */
     function getDisplayPokemon(pkmnName: string): string {
         const override = activeTierlist.value.entries[pkmnName]?.finalForm;
+        // A shiny run shows what its regular entry would show, in shiny colours.
+        if (isShiny(pkmnName)) return appendShiny(override ?? getDisplayPokemon(removeShiny(pkmnName)), true);
         if (override) return override;
         const line = getEntryLine(pkmnName);
         if (!line || getSpeciesRootName(pkmnName) !== pkmnName) return pkmnName;

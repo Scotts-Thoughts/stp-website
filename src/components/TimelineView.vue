@@ -5,7 +5,7 @@ import PkmnImage from './PkmnImage.vue';
 import MetricPopout from './MetricPopout.vue';
 import CameraAutomateWindow from './CameraAutomateWindow.vue';
 import { useContextMenu, useTierlist, useFileExporter, useGlobal, useReranking, useWorkspace, useToast, RerankPhase, METRIC, CreditMode } from '../store';
-import { hasAlternativeMoveType } from '../utils/pokemon';
+import { isRankedApart } from '../utils/pokemon';
 import * as htmlToImage from 'html-to-image';
 import { FrameCompositor, VideoStream, nextFrame } from '../utils/frame-compositor';
 import { buildCaptureOpts, buildFontEmbedCSS } from '../utils/video-recorder';
@@ -108,7 +108,7 @@ const baseTimelineData = computed(() => {
     for (let tierIdx = 0; tierIdx < groups.length; tierIdx++) {
         if (tierIdx === 9) continue;
         for (const entry of groups[tierIdx]) {
-            if (hasAlternativeMoveType(entry.pkmnName)) continue;
+            if (isRankedApart(entry.pkmnName)) continue;
             let metric = entry.metrics[metricKey];
             if (typeof metric === "function") metric = metric();
             if (metric === undefined || metric < 0) continue;

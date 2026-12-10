@@ -2,7 +2,7 @@
 import { ref, watch, computed } from 'vue';
 import Window from '../components/Window.vue'
 
-import { pokemonNames, getBaseSpeciesName, appendAlternativeMoveType, POKEMON_FORMS, buildFormName } from '../utils/pokemon'
+import { pokemonNames, getBaseSpeciesName, appendAlternativeMoveType, appendShiny, POKEMON_FORMS, buildFormName } from '../utils/pokemon'
 import { useWorkspace, useGlobal, useReranking, useToast } from '../store';
 import { currentDate, parseDate, parseTime, parseGameTime } from '../utils/time';
 
@@ -33,6 +33,8 @@ const pokemonSearch = ref<string>("");
 const showPokemonDropdown = ref(false);
 const pokemonForm = ref<string>("");
 const alternativeMoveType = ref<string>("");
+// A shiny run is its own entry ("Blastoise-shiny"), shown apart and not counted toward "Ranked".
+const shinyRun = ref<boolean>(false);
 const releasedate = ref("1970-01-01");
 const finished = ref<boolean>(true);
 const gametime = ref<string>("0:00");
@@ -112,7 +114,7 @@ const finalPokemonName = computed(() => {
     
     // Append alternative move type if selected
     const altMoveType = alternativeMoveType.value ? (alternativeMoveType.value as 'egg-moves' | 'event-pokemon' | 'cross-generation') : null;
-    return appendAlternativeMoveType(name, altMoveType);
+    return appendShiny(appendAlternativeMoveType(name, altMoveType), shinyRun.value);
 });
 
 function reset() {
@@ -120,6 +122,7 @@ function reset() {
     pokemonSearch.value = "";
     pokemonForm.value = "";
     alternativeMoveType.value = "";
+    shinyRun.value = false;
     releasedate.value = currentDate();
     finished.value = true;
     gametime.value = "0:00";
@@ -245,6 +248,12 @@ function onTextareaChange(content: string) {
                     <option value="event-pokemon">Event Pokemon</option>
                     <option value="cross-generation">Cross Generation</option>
                 </select></td>
+            </tr>
+
+            <tr>
+                <td><label for="insert_metric_shiny">Shiny Run</label></td>
+                <td><input id="insert_metric_shiny" type="checkbox" v-model="shinyRun"
+                    title="Listed apart from the regular species with its shiny colours; doesn't count toward Ranked"/></td>
             </tr>
 
             <tr><td colspan="2" height="14px"></td></tr>

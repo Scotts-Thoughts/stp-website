@@ -66,6 +66,12 @@ export type SpriteOptions = {
      * that sizing when parked statically in a sheet cell).
      */
     fixSize?: boolean;
+    /** Selector of the parts of this element to leave out (they keep their space in the cell). */
+    hide?: (el: HTMLElement) => string | undefined;
+    /** Extra opacity to draw this element with, on top of its live one. */
+    alpha?: (el: HTMLElement) => number;
+    /** Clip as if the element were a child of this one (default: its real parent). */
+    clipParent?: (el: HTMLElement) => HTMLElement | null;
 };
 
 /**
@@ -106,6 +112,14 @@ function px(v: string): number {
     return Number.isFinite(n) ? n : 0;
 }
 
+/**
+ * Whole pixel for a position. Layout positions are multiples of 1/64 px; going through that first
+ * keeps float noise from sending two measurements of one half-pixel position different ways.
+ */
+function snap(v: number): number {
+    return Math.round(Math.round(v * 64) / 64);
+}
+
 export class FrameCompositor {
     readonly width: number;
     readonly height: number;
@@ -113,6 +127,7 @@ export class FrameCompositor {
     private readonly ctx: CanvasRenderingContext2D;
     private readonly cells = new Map<string, SpriteCell>();
     private readonly missingWarned = new Set<string>();
+    private mixCanvas: HTMLCanvasElement | null = null;
 
     constructor(readonly root: HTMLElement, private readonly captureOpts: CaptureOpts) {
         this.width = root.clientWidth;
@@ -186,6 +201,7 @@ export class FrameCompositor {
             el.className,
             img?.getAttribute('src') ?? '',
             img?.className ?? '',
+            opts?.hide?.(el) ?? '',
         ];
         const override = opts?.maxHeight?.(el);
         const style = el.style;
@@ -262,6 +278,8 @@ export class FrameCompositor {
             cs.animation = 'none';
             const override = opts?.maxHeight?.(el);
             if (override !== undefined) cs.setProperty('--max-height', override);
+            const hide = opts?.hide?.(el);
+            if (hide) clone.querySelectorAll<HTMLElement>(hide).forEach(part => { part.style.visibility = 'hidden'; });
             if (opts?.fixSize) {
                 const r = this.localRect(el.getBoundingClientRect(), this.rootFrame());
                 cs.width = r.w + 'px';
@@ -371,10 +389,10 @@ export class FrameCompositor {
         };
     }
 
-    /** Clip rects of every overflow-clipping ancestor between `el` and the root. */
-    private clipChain(el: HTMLElement, frame: RootFrame, cache: Map<Element, ClipRect | null>): ClipRect[] {
+    /** Clip rects of every overflow-clipping element from `parent` up to the root. */
+    private clipChain(parent: HTMLElement | null, frame: RootFrame, cache: Map<Element, ClipRect | null>): ClipRect[] {
         const chain: ClipRect[] = [];
-        for (let anc = el.parentElement; anc && anc !== this.root; anc = anc.parentElement) {
+        for (let anc = parent; anc && anc !== this.root; anc = anc.parentElement) {
             let clip = cache.get(anc);
             if (clip === undefined) {
                 const cs = getComputedStyle(anc);
@@ -419,7 +437,7 @@ export class FrameCompositor {
             }
             const cs = getComputedStyle(el);
             if (cs.visibility !== 'visible' || cs.display === 'none') continue;
-            const alpha = parseFloat(cs.opacity);
+            const alpha = parseFloat(cs.opacity) * (opts?.alpha?.(el) ?? 1);
             if (!(alpha > 0)) continue;
             const r = this.localRect(el.getBoundingClientRect(), frame);
             // Fixed-size chrome may legitimately be a zero-width box with overflowing labels.
@@ -427,14 +445,14 @@ export class FrameCompositor {
 
             const scaleX = opts?.fixSize || !(cell.w > 0) ? 1 : r.w / cell.w;
             const scaleY = opts?.fixSize || !(cell.h > 0) ? 1 : r.h / cell.h;
-            const dx = Math.round(r.x - (SPRITE_PAD + cell.fx) * scaleX);
-            const dy = Math.round(r.y - (SPRITE_PAD + cell.fy) * scaleY);
+            const dx = snap(r.x - (SPRITE_PAD + cell.fx) * scaleX);
+            const dy = snap(r.y - (SPRITE_PAD + cell.fy) * scaleY);
             const dw = Math.round(cell.sw * scaleX);
             const dh = Math.round(cell.sh * scaleY);
 
             ctx.save();
             if (clip) {
-                for (const c of this.clipChain(el, frame, clipCache)) {
+                for (const c of this.clipChain(opts?.clipParent ? opts.clipParent(el) : el.parentElement, frame, clipCache)) {
                     ctx.beginPath();
                     ctx.roundRect(c.x, c.y, c.w, c.h, c.radii);
                     ctx.clip();
@@ -461,6 +479,24 @@ export class FrameCompositor {
         ctx.globalAlpha = Math.min(1, alpha);
         ctx.drawImage(layer, Math.round(x), Math.round(y));
         ctx.restore();
+    }
+
+    /**
+     * Draw the blend of two layers, `mix` of the way from `a` to `b`. Unlike drawing one over the
+     * other, this is also right where they're translucent.
+     */
+    drawMixed(a: HTMLCanvasElement, b: HTMLCanvasElement, mix: number): void {
+        if (a === b || mix >= 1) return this.drawLayer(b);
+        if (mix <= 0) return this.drawLayer(a);
+        this.mixCanvas ??= Object.assign(document.createElement('canvas'), { width: this.width, height: this.height });
+        const ctx = this.mixCanvas.getContext('2d')!;
+        ctx.globalCompositeOperation = 'copy';
+        ctx.globalAlpha = 1 - mix;
+        ctx.drawImage(a, 0, 0);
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = mix;
+        ctx.drawImage(b, 0, 0);
+        this.drawLayer(this.mixCanvas);
     }
 
     /** Solid rectangle in canvas space (used for trivial DOM boxes like connector lines). */

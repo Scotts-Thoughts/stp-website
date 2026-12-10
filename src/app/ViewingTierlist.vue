@@ -7,6 +7,7 @@ import { autoMarginSelected, autoMarginWholeTierlist, resetAllStyleWholeTierlist
 import { currentDate, parseDate } from '../utils/time';
 import { recordRerankingAnimation, recordChangeAnimation, captureStill, buildCaptureOpts, buildFontEmbedCSS, type RecordingProgress } from '../utils/video-recorder';
 import { nextFrame, type CaptureOpts } from '../utils/frame-compositor';
+import { picturesSettled } from '../utils/tier-painter';
 import { getPokemonData, hasPokedexData } from '../utils/pokemon/pokedex';
 import { loadSchedulerProjects, suggestEpisodeName } from '../utils/scheduler';
 
@@ -25,6 +26,13 @@ import TimelineView from '../components/TimelineView.vue'
 import QuickCalendarPopup from '../components/QuickCalendarPopup.vue'
 import ExportChangeAnimationModal, { type ChangeAnimationExport } from '../components/ExportChangeAnimationModal.vue'
 import StatesWindow from '../components/StatesWindow.vue'
+import TypeRankingsWindow from './TypeRankingsWindow.vue'
+import TypeRankingsGraphic from '../components/TypeRankingsGraphic.vue'
+import { useTypeRankings, formatTypeStat } from '../store/type-rankings'
+import { METRIC as METRIC_INFO } from '../store'
+import { rankTypes, TYPE_STATS, type TypeStatKey } from '../utils/type-stats'
+import { buildStpFontCSS } from '../utils/stp-graphics'
+import * as htmlToImage from 'html-to-image'
 
 const emit = defineEmits<{
     close: [],
@@ -143,6 +151,9 @@ const statesActive = ref(false);
 const shortcutsWindowActive = ref(false);
 const timelineActive = ref(false);
 const timelineRef = ref<ComponentPublicInstance | null>(null);
+const typeRankings = useTypeRankings();
+const typeRankingsGraphic = ref<InstanceType<typeof TypeRankingsGraphic> | null>(null);
+const typeRankingsExporting = ref(false);
 
 watch([mode], () => {
     // Keep shortcuts active for toggle functionality
@@ -290,6 +301,14 @@ const mainContextMenuOptions: ContextMenuOptionArg[] = [
             } else {
                 global.popoutActive = prevPopoutState.value;
             }
+        },
+    },
+    {
+        label: () => typeRankings.active ? "Hide Type Rankings" : "Show Type Rankings",
+        id: 'toggle-type-rankings',
+        action() {
+            typeRankings.active = !typeRankings.active;
+            if (typeRankings.active) timelineActive.value = false;
         },
     },
     {
@@ -511,8 +530,103 @@ onKeyDown('Escape', (e) => {
     statesActive.value = false;
     shortcutsWindowActive.value = false;
     timelineActive.value = false;
+    typeRankings.active = false;
     e.preventDefault();
 });
+
+/// TYPE RANKINGS EXPORT ///
+
+const nextPaint = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+/** The type rankings graphic as a 1920x1080 PNG data URL, as it is drawn now. */
+async function captureTypeRankings(fontEmbedCSS: string): Promise<string> {
+    await nextTick();
+    await nextPaint();
+    const el = typeRankingsGraphic.value?.root;
+    if (!el) throw new Error('The type rankings graphic is not shown');
+    await Promise.all(Array.from(el.querySelectorAll('img')).map(img => img.decode().catch(() => undefined)));
+    return htmlToImage.toPng(el, {
+        width: 1920,
+        height: 1080,
+        pixelRatio: 1,
+        cacheBust: false,
+        fontEmbedCSS,
+    });
+}
+
+function downloadUrl(filename: string, url: string) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+}
+
+function typeRankingsPrefix(): string {
+    return fileSlug(tierlist.activeTierlist.filename.replace(/\.json$/i, '') || tierlist.activeTierlist.name) + '-types-';
+}
+
+/** Saves the graphic for one statistic, or for all four, into a folder the user picks. */
+async function exportTypeRankingsPng(all: boolean) {
+    if (typeRankingsExporting.value) return;
+    const stats: TypeStatKey[] = all ? (Object.keys(TYPE_STATS) as TypeStatKey[]) : [typeRankings.stat];
+    const folder = window.electronDialog ? await window.electronDialog.selectFolder() : null;
+    if (window.electronDialog && !folder) return;
+
+    const previousStat = typeRankings.stat;
+    typeRankingsExporting.value = true;
+    const saved: string[] = [];
+    const failures: string[] = [];
+    try {
+        const fontEmbedCSS = await buildStpFontCSS();
+        for (const stat of stats) {
+            typeRankings.stat = stat;
+            const filename = `${typeRankingsPrefix()}${fileSlug(typeRankings.metric)}-${stat}.png`;
+            try {
+                const dataUrl = await captureTypeRankings(fontEmbedCSS);
+                if (folder) {
+                    const res = await window.electronDialog!.saveFile(folder, filename, dataUrl);
+                    if (res.success) saved.push(filename); else failures.push(`${filename}: ${res.error}`);
+                } else {
+                    downloadUrl(filename, dataUrl);
+                    saved.push(filename);
+                }
+            } catch (e) {
+                failures.push(`${filename}: ${e}`);
+            }
+        }
+    } finally {
+        typeRankings.stat = previousStat;
+        typeRankingsExporting.value = false;
+    }
+    if (failures.length) toast.addToast(`Export failed: ${failures.join('; ')}`, 'error', { timeout: 6000 });
+    else toast.addToast(saved.length === 1 ? `Saved ${saved[0]}` : `Saved ${saved.length} type ranking graphics`, 'success', { timeout: 3000 });
+}
+
+/** Every statistic of every metric by type, plus each type's rank by each statistic, as a CSV. */
+function exportTypeRankingsCsv() {
+    const statKeys = Object.keys(TYPE_STATS) as TypeStatKey[];
+    const header = ['Metric', 'Type', 'Pokemon', 'Average', 'Median', 'Best', 'Best Pokemon', 'Worst', 'Worst Pokemon',
+        ...statKeys.map(s => `Rank by ${TYPE_STATS[s].title.toLowerCase()}`)];
+    const lines = [header];
+    for (const metric of typeRankings.availableMetrics) {
+        const breakdown = typeRankings.breakdownFor(metric);
+        const ranks = statKeys.map(s => new Map(rankTypes(breakdown, s).map(r => [r.summary.type, r.rank])));
+        const f = (v: number, s: TypeStatKey) => formatTypeStat(metric, v, s);
+        for (const t of [...breakdown.types, ...(breakdown.overall ? [breakdown.overall] : [])]) {
+            const isAll = t === breakdown.overall;
+            lines.push([
+                METRIC_INFO[metric].title, isAll ? 'All Pokemon' : t.type, String(t.n),
+                f(t.average, 'average'), f(t.median, 'median'),
+                f(t.best, 'best'), t.bestNames.join(' / '), f(t.worst, 'worst'), t.worstNames.join(' / '),
+                ...ranks.map(r => isAll ? '' : String(r.get(t.type) ?? '')),
+            ]);
+        }
+    }
+    const csv = lines.map(row => row.map(cell => /[",\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
+    downloadUrl(`${typeRankingsPrefix()}breakdown.csv`, url);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
 
 // Export re-ranking animation as transparent .mov video. With `outputPath`,
 // it is written there instead of asking with a save dialog.
@@ -568,14 +682,26 @@ async function exportRerankingVideo(outputPath?: string): Promise<boolean> {
     return success;
 }
 
-/** Set the display date and wait for the tierlist to re-render and its sprites to load. */
+function tierRows(): HTMLElement[] {
+    return [...(root.value?.querySelectorAll<HTMLElement>('.entry-row') ?? [])];
+}
+
+/**
+ * How far each row was scrolled when a change-animation export started. Every view of the export
+ * is put back there (a shorter row clamps it), so it shows what "Export as PNG" would.
+ */
+let exportScroll: number[] | null = null;
+
+/** Wait for the tierlist to re-render and its sprites to load. */
 async function settleView() {
     await nextTick();
     await nextFrame();
-    const imgs = [...(root.value?.querySelectorAll('img') ?? [])];
-    await Promise.all(imgs.map(img => img.complete ? null
-        : new Promise(r => { img.addEventListener('load', r, { once: true }); img.addEventListener('error', r, { once: true }); })));
-    await nextFrame();
+    if (!root.value) return;
+    await picturesSettled(root.value);
+    if (exportScroll) {
+        tierRows().forEach((row, i) => row.scrollTo({ left: exportScroll?.[i] ?? 0, behavior: 'instant' }));
+        await nextFrame();
+    }
 }
 
 async function setViewDate(d: string) {
@@ -630,6 +756,7 @@ async function exportSingleChangeAnimation(payload: { date1: string, date2: stri
     const prevSelected = new Set(tierlist.selectedPkmn);
     global.popoutActive = false;
     tierlist.selectedPkmn.clear();
+    exportScroll = tierRows().map(row => row.scrollLeft);
 
     const toaster = makeRecordingToaster();
 
@@ -647,6 +774,8 @@ async function exportSingleChangeAnimation(payload: { date1: string, date2: stri
         global.popoutActive = prevPopout;
         tierlist.selectedPkmn.clear();
         for (const n of prevSelected) tierlist.selectedPkmn.add(n);
+        await settleView();
+        exportScroll = null;
     }
 }
 
@@ -701,6 +830,7 @@ async function exportChangeSequence(payload: ChangeAnimationExport) {
     const prevTypes = [...tierlist.includeTypeList];
     global.popoutActive = false;
     tierlist.selectedPkmn.clear();
+    exportScroll = tierRows().map(row => row.scrollLeft);
 
     const heldDate = parseDate(date1);
     // State k: date 2 with everything after the k-th PokÃ©mon of `order` still held back at date 1.
@@ -800,6 +930,8 @@ async function exportChangeSequence(payload: ChangeAnimationExport) {
         tierlist.releaseDateTreshold = date2;
         tierlist.selectedPkmn.clear();
         global.popoutActive = prevPopout;
+        await settleView();
+        exportScroll = null;
     }
 
     if (failures.length > 0) {
@@ -884,6 +1016,7 @@ onKeyDown((e) => shortcuts.matches('play-reranking', e), async (e) => {
         @drop="onDrop"
     >
         <TimelineView v-if="timelineActive" ref="timelineRef" @close="timelineActive = false" />
+        <TypeRankingsGraphic v-else-if="typeRankings.active" ref="typeRankingsGraphic" />
         <Tierlist v-else :context-menu-options="mainContextMenuOptions" @restore-context-menu="setupMainContextMenu" />
         <!-- Drop overlay -->
         <div v-if="isDraggingOver" class="drop-overlay">
@@ -896,6 +1029,14 @@ onKeyDown((e) => shortcuts.matches('play-reranking', e), async (e) => {
 
     <Teleport to="#app">
         <TierListTableWindow :visible="tierlistTableActive"          @close="tierlistTableActive = false" />
+        <TypeRankingsWindow
+            :visible="typeRankings.active"
+            :exporting="typeRankingsExporting"
+            @close="typeRankings.active = false"
+            @export-png="exportTypeRankingsPng(false)"
+            @export-all="exportTypeRankingsPng(true)"
+            @export-csv="exportTypeRankingsCsv"
+        />
         <InsertMetricsWindow :visible="mode === Mode.INSERT_METRIC"  @close="mode = Mode.VIEWING" />
         <InsertCsvMetricsWindow :visible="mode === Mode.INSERT_CSV_METRIC" :initialFile="droppedFile" :cachedDate="cachedCsvDate" @close="onCsvWindowClose" @imported="onCsvImported" />
         <EditMetricsWindow   :visible="mode === Mode.EDIT_METRIC"    @close="mode = Mode.VIEWING" />

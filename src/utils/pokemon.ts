@@ -1600,7 +1600,7 @@ const SPECIES_ROOT_ALIASES: Record<string, string> = {
 };
 
 /** Case- and punctuation-insensitive key: "Shaymin (Land)", "Shaymin-land" -> "shayminland". */
-const looseNameKey = (name: string) =>
+export const looseNameKey = (name: string) =>
     name.normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/♀/g, 'f').replace(/♂/g, 'm')
         .toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -1756,8 +1756,9 @@ export type AlternativeMoveType = 'egg-moves' | 'event-pokemon' | 'cross-generat
  * - "Blastoise" -> null
  */
 export function getAlternativeMoveType(pokemonName: string): AlternativeMoveType | null {
+    const name = removeShiny(pokemonName); // "Blastoise-egg-moves-shiny" is still an egg-moves entry
     for (const suffix of ALTERNATIVE_MOVE_SUFFIXES) {
-        if (pokemonName.endsWith(suffix)) {
+        if (name.endsWith(suffix)) {
             return suffix.substring(1) as AlternativeMoveType; // Remove leading dash
         }
     }
@@ -1781,11 +1782,45 @@ export function appendAlternativeMoveType(pokemonName: string, type: Alternative
 }
 
 /**
- * Removes the alternative move type suffix from a Pokemon name if present.
- * Returns the base Pokemon name.
+ * Removes the alternative move type suffix and the shiny suffix from a Pokemon name if
+ * present. Returns the base Pokemon name, so "Blastoise-egg-moves", "Blastoise-shiny" and
+ * "Blastoise" share one picture, one set of view settings and one species.
  */
 export function removeAlternativeMoveType(pokemonName: string): string {
-    const altType = getAlternativeMoveType(pokemonName);
-    if (!altType) return pokemonName;
-    return pokemonName.substring(0, pokemonName.length - altType.length - 1); // -1 for the dash
+    const name = removeShiny(pokemonName);
+    const altType = getAlternativeMoveType(name);
+    if (!altType) return name;
+    return name.substring(0, name.length - altType.length - 1); // -1 for the dash
+}
+
+/**
+ * Shiny runs are their own entries, named with a "-shiny" suffix after everything else
+ * ("Blastoise-shiny", "Blastoise-egg-moves-shiny"). Like alternative move entries they show
+ * on the graphic apart from the regular species but don't count toward "Ranked", and their
+ * picture is the regular one recoloured into the game's shiny colours (utils/pokemon/shiny).
+ */
+export const SHINY_SUFFIX = '-shiny';
+
+/** True for a shiny run's entry ("Blastoise-shiny"). */
+export function isShiny(pokemonName: string): boolean {
+    return pokemonName.endsWith(SHINY_SUFFIX);
+}
+
+/** The shiny entry's name for a Pokemon when `shiny` is set; the name unchanged otherwise. */
+export function appendShiny(pokemonName: string, shiny: boolean | null | undefined): string {
+    if (!shiny || isShiny(pokemonName)) return pokemonName;
+    return pokemonName + SHINY_SUFFIX;
+}
+
+/** The name without its shiny suffix, if it has one. */
+export function removeShiny(pokemonName: string): string {
+    return isShiny(pokemonName) ? pokemonName.slice(0, -SHINY_SUFFIX.length) : pokemonName;
+}
+
+/**
+ * Entries ranked apart from their species: alternative move entries and shiny runs. They
+ * show on the graphic but never count toward "Ranked" or an evolutionary line's entries.
+ */
+export function isRankedApart(pokemonName: string): boolean {
+    return isShiny(pokemonName) || hasAlternativeMoveType(pokemonName);
 }

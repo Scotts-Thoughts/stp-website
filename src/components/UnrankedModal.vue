@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted } from 'vue';
 import { useTierlist } from '../store';
 import { resolvePokemonImagePath } from '../utils/pokemon/images';
-import { hasAlternativeMoveType } from '../utils/pokemon';
+import { isRankedApart } from '../utils/pokemon';
 import { formatDate, parseDate } from '../utils/time';
 
 /** Roster units ("Ranked" counts one per line, one per species outside a line) with no ranked entry yet. */
@@ -23,7 +23,7 @@ type Row = { unit: string; line: string[] | undefined; image: string; reason?: s
 /** Entries that would count toward Ranked if they were on the graphic (same rule as TierList). */
 function counts(pkmnName: string): boolean {
     const tags = tierlist.activeTierlist.entries[pkmnName]?.tags ?? [];
-    return !tags.includes('untracked') && !hasAlternativeMoveType(pkmnName);
+    return !tags.includes('untracked') && !isRankedApart(pkmnName);
 }
 
 /** Why an entry in the current view is filtered off the graphic, or undefined if it isn't. */

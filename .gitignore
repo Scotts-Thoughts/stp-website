@@ -28,3 +28,6 @@ bundled-workspace
 
 misc/
 desktop.ini
+
+# build-shiny-thumbnails.py downloads
+scripts/.shiny-cache/

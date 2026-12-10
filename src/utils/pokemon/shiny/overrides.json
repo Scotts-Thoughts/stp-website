@@ -1,0 +1,17 @@
+{
+  "77": {
+    "default": {
+      "note": "The ear's pink inside is the same hue as the flames' dark orange and turns blue; keep it.",
+      "protect": [
+        {
+          "type": "fill",
+          "at": [
+            0.383,
+            0.25
+          ],
+          "note": "inside of the ear"
+        }
+      ]
+    }
+  }
+}

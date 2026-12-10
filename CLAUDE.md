@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+@AGENTS.md
+
 ## Version bumps
 
 The version lives in exactly three places. Change all three and nothing else:

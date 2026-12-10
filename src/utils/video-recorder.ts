@@ -1,4 +1,6 @@
-import { FrameCompositor, VideoStream, nextFrame, type CaptureOpts } from './frame-compositor';
+import { VideoStream, nextFrame, type CaptureOpts } from './frame-compositor';
+import { TierPainter, leftFadeOpacity, picturesSettled, SPRITES, type TierLayers } from './tier-painter';
+import { shinyArtSettled } from './pokemon/shiny/shinyArt';
 
 const FPS = 60;
 
@@ -46,10 +48,6 @@ export function buildCaptureOpts(fontEmbedCSS: string): CaptureOpts {
         ...(fontEmbedCSS ? { fontEmbedCSS } : { skipFonts: false, preferredFontFormat: 'truetype' as const }),
     };
 }
-
-/** Selector for the tierlist chrome that is painted ABOVE the sprites (edge fades, labels). */
-const TIER_OVERLAYS = '.fade-left, .fade-right, .threshold-label';
-const SPRITES = '[data-pokemon]';
 
 function easeInOut(t: number): number {
     return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -101,9 +99,9 @@ function splitOutputPath(outputPath: string): { folder: string; fileBase: string
  *   3.0 – 3.6  Fade in    (opacity 0 → 1)
  *   3.42– 4.4  Highlight  (glow pulse, starts at 70% of fade-in)
  *
- * The DOM is animated exactly as before; frames are painted by the FrameCompositor (static
- * chrome captured once per layout, sprites blitted from a sprite sheet at their live rects)
- * and streamed to FFmpeg as they're produced.
+ * The DOM is animated exactly as before; frames are painted by the TierPainter (static chrome
+ * captured once per layout, sprites blitted from a sprite sheet at their live rects) and
+ * streamed to FFmpeg as they're produced, lossless so the colors match the PNG exports.
  */
 export async function recordRerankingAnimation(opts: {
     wrapperEl: HTMLElement;
@@ -130,10 +128,10 @@ export async function recordRerankingAnimation(opts: {
     const hadExporting = wrapperEl.classList.contains('exporting');
     if (!hadExporting) wrapperEl.classList.add('exporting');
 
+    await shinyArtSettled(); // shiny runs' pictures are recoloured in the background
     const captureOpts = buildCaptureOpts(await buildFontEmbedCSS());
-    const comp = new FrameCompositor(wrapperEl, captureOpts);
-    const sprites = () => [...wrapperEl.querySelectorAll<HTMLElement>(SPRITES)];
-    const overlays = () => [...wrapperEl.querySelectorAll<HTMLElement>(TIER_OVERLAYS)];
+    const painter = new TierPainter(wrapperEl, captureOpts);
+    const comp = painter.comp;
 
     // Timeline
     const FADE_OUT_END  = 1.0;
@@ -149,14 +147,12 @@ export async function recordRerankingAnimation(opts: {
     const siblingCompensations: { el: HTMLElement; offset: number }[] = [];
 
     let stream: VideoStream | null = null;
-    let below: HTMLCanvasElement | null = null;
-    let above: HTMLCanvasElement | null = null;
+    let layers: TierLayers | null = null;
 
     // (Re)capture the static layers + any sprites the sheet doesn't have yet.
     async function captureLayers() {
-        await comp.ensureSprites(sprites());
-        below = await comp.captureLayer({ hide: [...sprites(), ...overlays()] });
-        above = await comp.captureLayer({ only: overlays() });
+        await painter.ensureSprites(painter.sprites());
+        layers = await painter.captureLayers();
     }
 
     // Filter is animated per frame in the highlight phase; `.parent` has `transition: filter`
@@ -183,7 +179,7 @@ export async function recordRerankingAnimation(opts: {
     try {
         progress({ phase: 'capturing', current: 0, total: totalFrames, message: 'Preparing frames...' });
         await nextFrame();
-        stream = await VideoStream.begin(video, outputPath, FPS, comp.width, comp.height, false);
+        stream = await VideoStream.begin(video, outputPath, FPS, comp.width, comp.height, true);
         noTransition(opts.findOldEl());
         await captureLayers();
 
@@ -234,6 +230,13 @@ export async function recordRerankingAnimation(opts: {
                 const newEl = opts.findNewEl();
                 if (newEl) {
                     noTransition(newEl);
+                    newEl.style.opacity = '0';
+                }
+                // The data swap re-lays out the tierlist (counts, fades, rows) — recapture the
+                // static layers, and pick up the moved entry if it's new to the sheet. Done before
+                // the entry is collapsed, so they are those of the layout the video ends on.
+                await captureLayers();
+                if (newEl) {
                     naturalWidth = newEl.getBoundingClientRect().width;
                     newElMarginLeft = parseFloat(getComputedStyle(newEl).marginLeft) || 0;
 
@@ -262,10 +265,6 @@ export async function recordRerankingAnimation(opts: {
                         }
                     }
                 }
-
-                // The data swap re-lays out the tierlist (counts, fades, rows) — recapture the
-                // static layers, and pick up the moved entry if it's new to the sheet.
-                await captureLayers();
             }
 
             // ── Phase 3: Open (make room at new spot) ──
@@ -322,10 +321,7 @@ export async function recordRerankingAnimation(opts: {
                 }
             }
 
-            comp.clear();
-            comp.drawLayer(below!);
-            comp.drawSprites(sprites());
-            comp.drawLayer(above!);
+            painter.paint(layers!, painter.sprites());
             await stream.write(comp.pixels());
             await maybeYield(f);
         }
@@ -383,6 +379,7 @@ export async function recordScrollAnimation(opts: {
     const { folder, fileBase } = splitOutputPath(outputPath);
 
     const progress = makeProgress(opts.onProgress);
+    await shinyArtSettled(); // shiny runs' pictures are recoloured in the background
     const captureOpts = buildCaptureOpts(await buildFontEmbedCSS());
 
     const duration = opts.durationSec ?? 2;
@@ -412,41 +409,12 @@ export async function recordScrollAnimation(opts: {
         }
     });
 
-    // The real left edge-fade is rendered reactively from scrollLeft, so at scrollLeft 0 it's
-    // gone — we render our own left-fade, captured once at full opacity and composited per
-    // frame with an opacity matching the simulated offset, exactly like the live fade (fades in
-    // over 60px).
-    //
-    // NOTE: the .fade-left CSS in TierList.vue is *scoped* ([data-v-…]), so a manually-created
-    // element wouldn't pick it up — we replicate the styles inline instead (kept in sync with
-    // the `.fade-left` rule in TierList.vue).
-    const wrapperOfTier = opts.scrollEl.parentElement;
-    let tempFade: HTMLElement | null = null;
-    if (wrapperOfTier) {
-        tempFade = document.createElement('div');
-        tempFade.style.cssText = [
-            'position: absolute',
-            'top: 0',
-            'bottom: 0',
-            'left: 0',
-            'width: 60px',
-            'pointer-events: none',
-            'z-index: 5',
-            'border-radius: 11px 0 0 11px',
-            'background: linear-gradient(to right, rgba(28, 28, 28, 1) 0%, rgba(28, 28, 28, 0) 100%)',
-            'transition: none',
-            'opacity: 1',
-        ].join('; ');
-        wrapperOfTier.appendChild(tempFade);
-    }
-
     const applyScroll = (offset: number) => {
         if (firstChild) firstChild.style.marginLeft = (origMarginLeft - offset) + 'px';
     };
 
     const restore = () => {
         if (firstChild) firstChild.style.marginLeft = origFirstChildMarginInline;
-        if (tempFade && tempFade.parentElement) tempFade.parentElement.removeChild(tempFade);
         for (const el of captureClassAdded) el.classList.remove('scroll-capturing');
         if (!rootHadExporting) opts.wrapperEl.classList.remove('exporting');
         opts.scrollEl.style.scrollBehavior = origScrollBehavior;
@@ -464,27 +432,13 @@ export async function recordScrollAnimation(opts: {
         progress({ phase: 'capturing', current: 0, total: totalFrames, message: 'Preparing frames...' });
         await nextFrame();
 
-        const comp = new FrameCompositor(opts.wrapperEl, captureOpts);
-        const sprites = [...opts.wrapperEl.querySelectorAll<HTMLElement>(SPRITES)];
-        const overlays = [...opts.wrapperEl.querySelectorAll<HTMLElement>(TIER_OVERLAYS)];
+        const painter = new TierPainter(opts.wrapperEl, captureOpts);
+        const comp = painter.comp;
+        const sprites = painter.sprites();
 
-        // Our left fade: capture it alone (at opacity 1), then take it out of the DOM so the
-        // static "above" layer doesn't include it.
-        let fadeLayer: HTMLCanvasElement | null = null;
-        let fadeX = 0, fadeY = 0;
-        if (tempFade && wrapperOfTier) {
-            fadeLayer = await comp.captureElement(tempFade);
-            const rootRect = opts.wrapperEl.getBoundingClientRect();
-            const tierRect = wrapperOfTier.getBoundingClientRect();
-            fadeX = tierRect.left - rootRect.left;
-            fadeY = tierRect.top - rootRect.top;
-            tempFade.remove();
-            tempFade = null;
-        }
-
-        await comp.ensureSprites(sprites);
-        const below = await comp.captureLayer({ hide: [...sprites, ...overlays] });
-        const above = await comp.captureLayer({ only: overlays });
+        await painter.ensureSprites(sprites);
+        const layers = await painter.captureLayers({ scrolling: opts.scrollEl });
+        const leftFade = layers.leftFades.get(opts.scrollEl);
 
         // Lossless RGBA so the .mov frames match the exported PNGs exactly (no color shift).
         stream = await VideoStream.begin(video, outputPath, FPS, comp.width, comp.height, true);
@@ -499,11 +453,8 @@ export async function recordScrollAnimation(opts: {
 
             progress({ phase: 'capturing', current: f, total: totalFrames, message: `Capturing frame ${f}/${totalFrames}` });
 
-            comp.clear();
-            comp.drawLayer(below);
-            comp.drawSprites(sprites);
-            if (fadeLayer) comp.drawLayer(fadeLayer, fadeX, fadeY, Math.min(Math.max(offset, 0) / 60, 1));
-            comp.drawLayer(above);
+            if (leftFade) leftFade.opacity = leftFadeOpacity(offset);
+            painter.paint(layers, sprites);
 
             if (f === 0) firstFrameDataUrl = comp.toDataURL();
             if (f === totalFrames) lastFrameDataUrl = comp.toDataURL();
@@ -539,40 +490,25 @@ export async function recordScrollAnimation(opts: {
 }
 
 /**
- * Render the tierlist's current state to a PNG data URL the same way the change-animation
- * frames are painted (natural 1920x1080, rows scrolled to the start, edge fades suppressed), so
- * a still lines up pixel-for-pixel with the first/last frame of those videos in an editor.
- * Selection glow (`.active`) is kept; metric popouts are not part of a sprite and are left out.
+ * Render the tierlist's current view to a PNG data URL, at its natural 1920x1080 and with the
+ * rows scrolled as they are. This is both "Export as PNG" and the change-animation stills, and
+ * it's painted like the video frames, so a still lines up pixel-for-pixel with all of them.
+ * `overlay`, if given, is an element in the page to render on top (metric popouts, tables).
  */
-export async function captureStill(wrapperEl: HTMLElement, captureOpts?: CaptureOpts): Promise<string> {
+export async function captureStill(wrapperEl: HTMLElement, captureOpts?: CaptureOpts, overlay?: HTMLElement): Promise<string> {
+    await shinyArtSettled(); // shiny runs' pictures are recoloured in the background
     const opts = captureOpts ?? buildCaptureOpts(await buildFontEmbedCSS());
     const hadExporting = wrapperEl.classList.contains('exporting');
     if (!hadExporting) wrapperEl.classList.add('exporting');
-
-    const rows = [...wrapperEl.querySelectorAll<HTMLElement>('.entry-row')];
-    const prevScroll = rows.map(r => r.scrollLeft);
-    const fades = [...wrapperEl.querySelectorAll<HTMLElement>('.fade-left, .fade-right')];
-    const prevDisplay = fades.map(el => el.style.display);
     try {
-        for (const r of rows) r.scrollLeft = 0;
-        for (const el of fades) el.style.display = 'none';
-        await nextFrame();
-
-        const comp = new FrameCompositor(wrapperEl, opts);
-        const sprites = [...wrapperEl.querySelectorAll<HTMLElement>(SPRITES)];
-        const labels = [...wrapperEl.querySelectorAll<HTMLElement>('.threshold-label')];
-        await comp.ensureSprites(sprites);
-        const below = await comp.captureLayer({ hide: [...sprites, ...labels] });
-        const above = await comp.captureLayer({ only: labels });
-
-        comp.clear();
-        comp.drawLayer(below);
-        comp.drawSprites(sprites);
-        comp.drawLayer(above);
-        return comp.toDataURL();
+        await picturesSettled(wrapperEl);
+        const painter = new TierPainter(wrapperEl, opts);
+        const sprites = painter.sprites();
+        await painter.ensureSprites(sprites);
+        painter.paint(await painter.captureLayers(), sprites);
+        if (overlay) painter.comp.drawLayer(await painter.comp.captureElement(overlay));
+        return painter.comp.toDataURL();
     } finally {
-        fades.forEach((el, i) => { el.style.display = prevDisplay[i]; });
-        rows.forEach((r, i) => { r.scrollLeft = prevScroll[i]; });
         if (!hadExporting) wrapperEl.classList.remove('exporting');
     }
 }
@@ -587,9 +523,10 @@ export async function captureStill(wrapperEl: HTMLElement, captureOpts?: Capture
  *
  * Because each tier row uses `overflow:hidden`, an in-place transform can't carry a sprite
  * across tiers without being clipped. So during capture the real sprites are hidden and every
- * sprite is rendered as an absolutely-positioned clone in an un-clipped overlay layered over the
- * static backdrop (tier rows / labels / counts). The overlay clones are animated each frame and
- * painted by the compositor from the sprite sheet.
+ * sprite is an absolutely-positioned clone in an un-clipped overlay, animated each frame and
+ * painted by the compositor from the sprite sheet. Sprites that stay in their tier are painted
+ * as part of it (clipped to the row, under its edge fade and label); ones that change tiers lift
+ * off their row at the start, travel on top of everything, and settle into the new row.
  *
  * Exported as a transparent, lossless .mov (exact color match to the PNG exports), exactly
  * like the scroll animation export.
@@ -615,6 +552,7 @@ export async function recordChangeAnimation(opts: {
     if (!outputPath) return false;
 
     const progress = makeProgress(opts.onProgress);
+    await shinyArtSettled(); // shiny runs' pictures are recoloured in the background
     const captureOpts = opts.captureOpts ?? buildCaptureOpts(await buildFontEmbedCSS());
 
     const wrapperEl = opts.wrapperEl;
@@ -628,24 +566,7 @@ export async function recordChangeAnimation(opts: {
     const prevPosition = wrapperEl.style.position;
     wrapperEl.style.position = 'relative';
 
-    type Snap = { left: number; top: number; clone: HTMLElement };
-
-    function resetRowScroll() {
-        wrapperEl.querySelectorAll<HTMLElement>('.entry-row').forEach(r => { r.scrollLeft = 0; });
-    }
-
-    // The right edge-fade overlay (`.fade-right`) darkens the area near each threshold label so
-    // sprites that scroll under the label fade out. During this export the moving sprites are
-    // rendered as overlay clones (above the labels), so that fade isn't wanted — and it shows up
-    // as an unexpected darkening near the labels vs. a plain screenshot. Suppress both edge fades
-    // for the duration of the capture; they're restored afterwards.
-    const hiddenFades: { el: HTMLElement; display: string }[] = [];
-    function hideEdgeFades() {
-        wrapperEl.querySelectorAll<HTMLElement>('.fade-left, .fade-right').forEach(el => {
-            hiddenFades.push({ el, display: el.style.display });
-            el.style.display = 'none';
-        });
-    }
+    type Snap = { left: number; top: number; row: HTMLElement | null; src: string; clone: HTMLElement };
 
     // Build a detached, absolutely-positioned clone of a sprite at the given wrapper-relative pos.
     function makeClone(el: HTMLElement, left: number, top: number): HTMLElement {
@@ -663,7 +584,6 @@ export async function recordChangeAnimation(opts: {
     // Measure every visible sprite's position (relative to the wrapper) and snapshot a clone now,
     // because date1-only sprites are torn out of the DOM once we switch to date2.
     async function measure(): Promise<Map<string, Snap>> {
-        resetRowScroll();
         await nextFrame();
         const wrapRect = wrapperEl.getBoundingClientRect();
         const m = new Map<string, Snap>();
@@ -673,7 +593,8 @@ export async function recordChangeAnimation(opts: {
             const r = el.getBoundingClientRect();
             const left = r.left - wrapRect.left;
             const top = r.top - wrapRect.top;
-            m.set(name, { left, top, clone: makeClone(el, left, top) });
+            const src = el.querySelector('img')?.getAttribute('src') ?? '';
+            m.set(name, { left, top, row: el.parentElement, src, clone: makeClone(el, left, top) });
         });
         return m;
     }
@@ -684,10 +605,8 @@ export async function recordChangeAnimation(opts: {
     const restore = () => {
         if (overlay && overlay.parentElement) overlay.parentElement.removeChild(overlay);
         for (const h of hiddenReal) h.el.style.visibility = h.vis;
-        for (const h of hiddenFades) h.el.style.display = h.display;
         wrapperEl.style.position = prevPosition;
         if (!hadExporting) wrapperEl.classList.remove('exporting');
-        resetRowScroll();
     };
 
     let stream: VideoStream | null = null;
@@ -697,13 +616,12 @@ export async function recordChangeAnimation(opts: {
         // Measure both endpoint layouts.
         await opts.applyFrom();
         const map1 = await measure();
-        const comp = new FrameCompositor(wrapperEl, captureOpts);
-        // The start state's backdrop (no sprites, no edge fades), crossfaded out during the morph.
-        const belowFrom = await comp.captureLayer({
-            hide: wrapperEl.querySelectorAll(`${SPRITES}, .fade-left, .fade-right`),
-        });
+        const painter = new TierPainter(wrapperEl, captureOpts);
+        const comp = painter.comp;
+        const layersFrom = await painter.captureLayers();   // crossfaded out during the morph
         await opts.applyTo();   // the end state is the final rendered backdrop
         const map2 = await measure();
+        const layersTo = await painter.captureLayers();
 
         type Anim =
             | { kind: 'shared'; el: HTMLElement; from: Snap; to: Snap }
@@ -715,35 +633,35 @@ export async function recordChangeAnimation(opts: {
         overlay.className = 'change-overlay';
         overlay.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:50;';
 
-        // Shared + added come from the date2 snapshot (identical markup, current image src).
+        // Shared + added come from the date2 snapshot. An entry whose picture changes (a line that
+        // now shows another stage) isn't shared: the old picture fades out, the new one in.
+        const isShared = (name: string) => map1.has(name) && map1.get(name)!.src === map2.get(name)?.src;
         for (const [name, s2] of map2) {
-            const s1 = map1.get(name);
-            if (s1) {
-                const el = s2.clone;
+            const el = s2.clone;
+            if (isShared(name)) {
+                const s1 = map1.get(name)!;
                 el.style.left = s1.left + 'px';   // start at old position, slide to s2
                 el.style.top = s1.top + 'px';
-                overlay.appendChild(el);
                 anims.push({ kind: 'shared', el, from: s1, to: s2 });
             } else {
-                const el = s2.clone;
                 el.style.opacity = '0';
-                overlay.appendChild(el);
                 anims.push({ kind: 'added', el });
             }
         }
         // Removed come from the date1 snapshot, parked at their old position, fading out.
         for (const [name, s1] of map1) {
-            if (!map2.has(name)) {
-                overlay.appendChild(s1.clone);
-                anims.push({ kind: 'removed', el: s1.clone });
-            }
+            if (!isShared(name)) anims.push({ kind: 'removed', el: s1.clone });
         }
 
-        // Paint order follows `anims`, so sprites that change tiers go last: they slide in front
-        // of the other Pokémon instead of behind them. Re-append so the overlay DOM matches.
-        const changesTier = (a: Anim) => a.kind === 'shared' && Math.abs(a.to.top - a.from.top) > 0.5;
-        anims.sort((a, b) => Number(changesTier(a)) - Number(changesTier(b)));
-        for (const a of anims) overlay.appendChild(a.el);
+        // Each half of the morph paints the sprites in the order (and the rows) of the state it is
+        // nearest to, so both ends match a still of that state where sprites overlap. Removed
+        // sprites are gone by the middle, and added ones haven't started to appear.
+        const rowFrom = new Map([...map1].map(([name, s]) => [isShared(name) ? map2.get(name)!.clone : s.clone, s.row]));
+        const rowTo = new Map([...map2.values()].map(s => [s.clone, s.row]));
+        const travelers = anims.flatMap(a => a.kind === 'shared' && a.from.row !== a.to.row ? [a.el] : []);
+        const isTraveler = new Set(travelers);
+        for (const a of anims) if (!isTraveler.has(a.el)) overlay.appendChild(a.el);
+        for (const el of travelers) overlay.appendChild(el);
 
         // Hide the real sprites (the backdrop keeps tier rows, labels and counts). Done AFTER
         // cloning so the clones stay visible.
@@ -753,16 +671,8 @@ export async function recordChangeAnimation(opts: {
         });
         wrapperEl.appendChild(overlay);
 
-        // Suppress the edge-fade overlays now that the date2 backdrop is settled, so the morph
-        // doesn't show an unwanted darkening near the threshold labels.
-        hideEdgeFades();
         await nextFrame();
-
-        const clones = anims.map(a => a.el);
-        await comp.ensureSprites(clones);
-        // Backdrop: everything but sprites (the overlay clones paint above the labels, so there
-        // is no "above" layer here).
-        const below = await comp.captureLayer({ hide: wrapperEl.querySelectorAll(SPRITES) });
+        await painter.ensureSprites(anims.map(a => a.el));
 
         // Lossless RGBA so the .mov frames match the exported PNGs exactly (no color shift).
         stream = await VideoStream.begin(video, outputPath, FPS, comp.width, comp.height, true);
@@ -796,11 +706,17 @@ export async function recordChangeAnimation(opts: {
 
             progress({ phase: 'capturing', current: f, total: totalFrames, message: `Capturing frame ${f}/${totalFrames}` });
 
+            const rows = p < 0.5 ? rowFrom : rowTo;
+            // How far the tier-changing sprites have lifted off their row (they barely move yet).
+            const lift = Math.min(1, Math.min(raw, 1 - raw) / 0.08);
+            const inRows = [...rows.keys()].filter(el => lift < 1 || !isTraveler.has(el));
             // Backdrop changes (mostly the ranked count) land together with the new Pokémon.
-            comp.clear();
-            if (addedOpacity < 1) comp.drawLayer(belowFrom);
-            comp.drawLayer(below, 0, 0, addedOpacity);
-            comp.drawSprites(clones, { clip: false });
+            painter.paint(layersTo, inRows, {
+                from: layersFrom,
+                mix: addedOpacity,
+                clipParent: el => rows.get(el) ?? null,
+                overLabels: () => comp.drawSprites(travelers, { clip: false, alpha: () => lift }),
+            });
             await stream.write(comp.pixels());
             await maybeYield(f);
         }

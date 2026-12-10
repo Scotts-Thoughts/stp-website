@@ -4,7 +4,7 @@ import PkmnImage from './PkmnImage.vue';
 import MetricPopout from './MetricPopout.vue';
 import UnrankedModal from './UnrankedModal.vue';
 import { useGlobal, useTierlist, useFileExporter, CreditMode, useToast, useWorkspace, useReranking, RerankPhase, useContextMenu, type ContextMenuOptionArg } from '../store';
-import { getBaseSpeciesName, hasAlternativeMoveType } from '../utils/pokemon';
+import { getBaseSpeciesName, isRankedApart } from '../utils/pokemon';
 import { recordScrollAnimation } from '../utils/video-recorder';
 
 const emit = defineEmits<{
@@ -302,8 +302,8 @@ const data = computed(() => {
     const rankedEntries = tierlist.activeFilteredAttempts.filter(entry => {
         // Exclude untracked entries
         if (entry.tags.includes("untracked")) return false;
-        // Exclude entries with alternative move types (detected from Pokemon name)
-        if (hasAlternativeMoveType(entry.pkmnName)) return false;
+        // Exclude alternative move entries and shiny runs (detected from the Pokemon name)
+        if (isRankedApart(entry.pkmnName)) return false;
         return true;
     });
     // Count unique species (not forms) by extracting base species names. A counted total
@@ -1374,7 +1374,7 @@ function sleep(ms: number): Promise<void> {
     transition: opacity 0.2s;
 }
 
-.category .label.label-editable:hover {
+.wrapper:not(.exporting) .category .label.label-editable:hover {
     opacity: 0.7;
 }
 
@@ -1529,10 +1529,17 @@ function sleep(ms: number): Promise<void> {
     border-radius: 0 11px 11px 0;
 }
 
-/* Hide the left scroll-edge fade during export, but keep the right fade so
-   Pokemon that get close to / under the threshold labels still fade out. */
-.entry-row-wrapper.exporting .fade-left {
-    display: none;
+/* Exports add their own edge fades (utils/tier-painter.ts), from the layout being captured
+   rather than from the scroll state, which lags behind. The mouse must not show either:
+   no scrollbar, and no hover effect still fading out. */
+.wrapper.exporting .fade-left,
+.wrapper.exporting .fade-right,
+.wrapper.exporting .scroll-track {
+    display: none !important;
+}
+.wrapper.exporting .label,
+.wrapper.exporting .threshold-label {
+    transition: none !important;
 }
 
 /* Threshold label - positioned via wrapper */
@@ -1550,7 +1557,7 @@ function sleep(ms: number): Promise<void> {
     transition: opacity 0.2s;
 }
 
-.entry-row-wrapper .threshold-label.threshold-label-editable:hover {
+.wrapper:not(.exporting) .entry-row-wrapper .threshold-label.threshold-label-editable:hover {
     opacity: 0.6;
 }
 
