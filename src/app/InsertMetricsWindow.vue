@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue';
 import Window from '../components/Window.vue'
+import EntryInput from '../components/EntryInput.vue';
 
 import { pokemonNames, getBaseSpeciesName, appendAlternativeMoveType, appendShiny, POKEMON_FORMS, buildFormName } from '../utils/pokemon'
 import { useWorkspace, useGlobal, useReranking, useToast } from '../store';
@@ -260,7 +261,7 @@ function onTextareaChange(content: string) {
 
             <tr>
                 <td><label for="edit_metric_x0">Release Date</label></td>
-                <td><input id="edit_metric_x0" type="date" v-model="releasedate"/></td>
+                <td><EntryInput id="edit_metric_x0" kind="date" v-model="releasedate"/></td>
             </tr>
             <tr>
                 <td><label for="a">Finished</label></td>
@@ -268,11 +269,11 @@ function onTextareaChange(content: string) {
             </tr>
             <tr>
                 <td><label for="b">Game Time</label></td>
-                <td><input id="b" type="text" v-model="gametime" :pattern="GAMETIME_PATTERN"/></td>
+                <td><EntryInput id="b" kind="gametime" v-model="gametime"/></td>
             </tr>
             <tr>
                 <td><label for="c">Real Time</label></td>
-                <td><input id="c" type="text" v-model="realtime" :pattern="REALTIME_PATTERN"/></td>
+                <td><EntryInput id="c" kind="realtime" v-model="realtime"/></td>
             </tr>
             <tr>
                 <td><label for="d">Level</label></td>

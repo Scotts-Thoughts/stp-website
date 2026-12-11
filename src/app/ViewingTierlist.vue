@@ -105,7 +105,15 @@ function updateViewportScale() {
     const scaleY = window.innerHeight / 1080;
     const scale = Math.min(scaleX, scaleY);
     document.documentElement.style.setProperty('--viewport-scale', String(scale));
+
+    // Type Rankings: the graphic fits the space left of its control panel (16px margin around it).
+    const panel = TYPE_RANKINGS_PANEL_WIDTH;
+    const splitScale = Math.min((window.innerWidth - panel - 32) / 1920, (window.innerHeight - 32) / 1080);
+    document.documentElement.style.setProperty('--type-rankings-panel-width', `${panel}px`);
+    document.documentElement.style.setProperty('--type-rankings-scale', String(Math.max(0.1, splitScale)));
 }
+
+const TYPE_RANKINGS_PANEL_WIDTH = 400;
 
 // Update scale on mount and resize
 onMounted(() => {
@@ -1009,7 +1017,7 @@ onKeyDown((e) => shortcuts.matches('play-reranking', e), async (e) => {
 <template>
     <div
         class="wrapper"
-        :class="{ 'exporting': fileexporter.exportInProgress, 'obs-mode': global.obsPresent }"
+        :class="{ 'exporting': fileexporter.exportInProgress, 'obs-mode': global.obsPresent, 'type-rankings-mode': typeRankings.active && !timelineActive }"
         ref="root"
         @dragover="onDragOver"
         @dragleave="onDragLeave"
@@ -1081,6 +1089,14 @@ onKeyDown((e) => shortcuts.matches('play-reranking', e), async (e) => {
     left: 50%;
     /* Center the element, then scale from its center */
     transform: translate(-50%, -50%) scale(var(--viewport-scale, 0.5));
+}
+
+/* Type Rankings: the graphic centred in the space left of the control panel */
+.wrapper.type-rankings-mode:not(.exporting) {
+    position: fixed;
+    top: 50%;
+    left: calc((100vw - var(--type-rankings-panel-width, 400px)) / 2);
+    transform: translate(-50%, -50%) scale(var(--type-rankings-scale, 0.5));
 }
 
 /* For OBS, render at natural size without scaling - OBS handles the display scaling */

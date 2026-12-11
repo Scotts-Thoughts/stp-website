@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue';
 import Window from '../components/Window.vue'
+import EntryInput from '../components/EntryInput.vue';
 import { useWorkspace, useGlobal, useReranking, useToast } from '../store';
 import { parseTime, parseGameTime, parseDate, currentDate } from '../utils/time';
 import { getBaseSpeciesName, appendAlternativeMoveType, appendShiny, findEntryName, findPokemonName, POKEMON_FORMS, buildFormName } from '../utils/pokemon';
@@ -384,11 +385,11 @@ async function importMetrics(force: boolean = false) {
                     </div>
                     <div>
                         <label class="field-label">Real Time</label>
-                        <input class="field-input" v-model="editRealtime" placeholder="H:MM:SS.xx" />
+                        <EntryInput class="field-input" kind="realtime" v-model="editRealtime" />
                     </div>
                     <div>
                         <label class="field-label">Game Time</label>
-                        <input class="field-input" v-model="editGametime" placeholder="H:MM:SS" />
+                        <EntryInput class="field-input" kind="gametime" v-model="editGametime" />
                     </div>
                     <div>
                         <label class="field-label">Level</label>

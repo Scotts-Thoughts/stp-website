@@ -2,9 +2,10 @@
 import { ref, watch, computed } from 'vue';
 import Window from '../components/Window.vue'
 import DropdownSelect from '../components/DropdownSelect.vue';
+import EntryInput from '../components/EntryInput.vue';
 
 import { useTierlist } from '../store';
-import { getSpeciesRootName } from '../utils/pokemon';
+import { findEntryName, findPokemonName, getSpeciesRootName, pokemonNames } from '../utils/pokemon';
 import { lineFinal } from '../utils/pokemon/evolution-lines';
 import { formatTimeHM, formatTimeFull, parseTime, parseGameTime, formatDate, parseDate } from '../utils/time';
 
@@ -76,6 +77,7 @@ function populateData() {
     const entry = activeTierlist.entries[tierlist.activePkmn];
 
     if (entry === undefined) {
+        pokemon.value = "";
         attemptIndex.value = 0;
         maxAttemptIndex.value = 0;
         return;
@@ -84,14 +86,17 @@ function populateData() {
     if (tierlist.activePkmn !== pokemon.value) {
         pokemon.value = tierlist.activePkmn;
         attemptIndex.value = 0;
-        maxAttemptIndex.value = entry.attempts.length;
+        renameTo.value = "";
     }
+    maxAttemptIndex.value = entry.attempts.length;
 
-    // Check if there are no attempts after updating maxAttemptIndex
-    if (entry.attempts.length === 0) {
-        maxAttemptIndex.value = 0;
-        return;
-    }
+    numAttempts.value = entry.numAttempts.toString() ?? "-1";
+    numFinishes.value = entry.numFinishes.toString() ?? "-1";
+    tags.value = entry.tags ?? [];
+    finalForm.value = entry.finalForm ?? "";
+
+    // An entry with no runs left still shows, so it can be renamed or deleted.
+    if (entry.attempts.length === 0) return;
 
     const attempt = entry.attempts[attemptIndex.value] ?? {
         finished: false,
@@ -101,11 +106,6 @@ function populateData() {
         resets: -1,
         blackouts: -1
     };
-
-    numAttempts.value = entry.numAttempts.toString() ?? "-1";
-    numFinishes.value = entry.numFinishes.toString() ?? "-1";
-    tags.value = entry.tags ?? [];
-    finalForm.value = entry.finalForm ?? "";
 
     releasedate.value = formatDate(attempt.releasedate);
     finished.value = attempt.finished === 1;
@@ -117,6 +117,68 @@ function populateData() {
 }
 
 watch([() => tierlist.activePkmn, attemptIndex], populateData);
+
+// ── Whole entries: pick any (also ones with no runs), rename, merge, delete ──
+
+/** Every entry in the list, sorted; ones with no runs aren't on the graphic, so this is the only way to reach them. */
+const entryNames = computed(() => Object.keys(tierlist.activeTierlist.entries ?? {}).sort((a, b) => a.localeCompare(b)));
+const runCount = (name: string) => tierlist.activeTierlist.entries[name]?.attempts.length ?? 0;
+const nameSuggestions = computed(() => [...new Set([...entryNames.value, ...pokemonNames])]);
+
+const renameTo = ref("");
+
+/** Where a rename lands: an existing entry with that name (however spelled), else the name's usual spelling. */
+const renameTarget = computed(() => {
+    const typed = renameTo.value.trim();
+    if (!typed) return "";
+    const existing = findEntryName(typed, tierlist.activeTierlist.entries);
+    // Same entry under another spelling ("Shaymin-sky" -> "Shaymin-Sky"): a plain rename.
+    if (existing === pokemon.value) return typed in tierlist.activeTierlist.entries ? existing : findPokemonName(typed);
+    return existing;
+});
+const renameMerges = computed(() => !!renameTarget.value && renameTarget.value !== pokemon.value
+    && renameTarget.value in tierlist.activeTierlist.entries);
+
+function selectEntry(name: string) {
+    tierlist.activePkmn = name;
+}
+
+function renameEntry() {
+    const entries = tierlist.activeTierlist.entries;
+    const from = pokemon.value;
+    const to = renameTarget.value;
+    const source = entries[from];
+    if (!source || !to || to === from) return;
+
+    if (to in entries) {
+        const target = entries[to];
+        const n = source.attempts.length;
+        if (!confirm(`Move ${n} run${n === 1 ? "" : "s"} from "${from}" into "${to}" and remove "${from}"?`)) return;
+        target.attempts.push(...source.attempts);
+        target.attempts.sort((a, b) => (a.releasedate ?? 0) - (b.releasedate ?? 0));
+        target.tags = [...new Set([...(target.tags ?? []), ...(source.tags ?? [])])];
+        const add = (a: number, b: number) => Math.max(a, 0) + Math.max(b, 0);
+        target.numAttempts = add(target.numAttempts, source.numAttempts);
+        target.numFinishes = add(target.numFinishes, source.numFinishes);
+        target.finalForm ??= source.finalForm;
+    } else {
+        entries[to] = source;
+    }
+    delete entries[from];
+    renameTo.value = "";
+    pokemon.value = "";
+    tierlist.activePkmn = to;
+}
+
+function deleteEntry() {
+    const entries = tierlist.activeTierlist.entries;
+    const name = pokemon.value;
+    if (!(name in entries)) return;
+    const n = runCount(name);
+    if (!confirm(`Delete "${name}"${n ? ` and its ${n} run${n === 1 ? "" : "s"}` : ""}?`)) return;
+    delete entries[name];
+    tierlist.activePkmn = "";
+}
 
 // Watch for when the window becomes visible to populate data immediately
 watch(() => props.visible, (visible) => {
@@ -207,8 +269,38 @@ function deleteRun() {
 
 <template>
     <Window title="Edit Metrics" :visible="visible" :width="400" @close="$emit('close')" :custom-position="centeredPosition">
-        <div v-if="maxAttemptIndex == 0" style="width: 100%; text-align: center; padding: 20px;">
+        <div class="entry-picker">
+            <select :value="pokemon" @change="selectEntry(($event.target as HTMLSelectElement).value)" title="Every entry in this list, including ones with no runs">
+                <option value="" disabled>Choose an entry…</option>
+                <option v-for="name in entryNames" :key="name" :value="name">
+                    {{ name }}{{ runCount(name) ? '' : ' (no runs)' }}
+                </option>
+            </select>
+        </div>
+        <div v-if="pokemon" class="entry-tools">
+            <input
+                v-model="renameTo"
+                list="edit-metric-names"
+                :placeholder="`Rename or merge ${pokemon} into…`"
+                @keydown.enter="renameEntry()"
+            />
+            <datalist id="edit-metric-names">
+                <option v-for="name in nameSuggestions" :key="name" :value="name" />
+            </datalist>
+            <button :disabled="!renameTarget || renameTarget === pokemon" @click="renameEntry()">
+                {{ renameMerges ? 'Merge' : 'Rename' }}
+            </button>
+            <button class="delete-btn" @click="deleteEntry()" title="Delete this whole entry">Delete entry</button>
+        </div>
+        <p v-if="pokemon && renameTarget && renameTarget !== pokemon" class="entry-note">
+            <template v-if="renameMerges">Moves every run into the existing "{{ renameTarget }}".</template>
+            <template v-else>Renames to "{{ renameTarget }}".</template>
+        </p>
+        <div v-if="!pokemon" style="width: 100%; text-align: center; padding: 20px;">
             Select a Pokemon to edit metrics
+        </div>
+        <div v-else-if="maxAttemptIndex == 0" style="width: 100%; text-align: center; padding: 20px;">
+            {{ pokemon }} has no runs. Rename it, merge it into another entry or delete it.
         </div>
         <table v-else>
             <tbody>
@@ -243,7 +335,7 @@ function deleteRun() {
 
             <tr>
                 <td><label for="edit_metric_x0">Release Date</label></td>
-                <td><input id="edit_metric_x0" type="date" v-model="releasedate"/></td>
+                <td><EntryInput id="edit_metric_x0" kind="date" v-model="releasedate"/></td>
             </tr>
             <tr>
                 <td><label for="edit_metric_a">Finished</label></td>
@@ -251,11 +343,11 @@ function deleteRun() {
             </tr>
             <tr>
                 <td><label for="edit_metric_b">Game Time</label></td>
-                <td><input id="edit_metric_b" type="text" v-model="gametime" :pattern="GAMETIME_PATTERN"/></td>
+                <td><EntryInput id="edit_metric_b" kind="gametime" v-model="gametime"/></td>
             </tr>
             <tr>
                 <td><label for="edit_metric_c">Real Time</label></td>
-                <td><input id="edit_metric_c" type="text" v-model="realtime" :pattern="REALTIME_PATTERN"/></td>
+                <td><EntryInput id="edit_metric_c" kind="realtime" v-model="realtime"/></td>
             </tr>
             <tr>
                 <td><label for="edit_metric_d">Level</label></td>
@@ -326,6 +418,27 @@ button.delete-btn {
 }
 button.delete-btn:hover {
     background-color: #b71c1c;
+}
+.entry-picker {
+    margin-bottom: 6px;
+}
+.entry-tools {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+}
+.entry-tools input {
+    flex: 1;
+    min-width: 0;
+}
+.entry-tools button {
+    white-space: nowrap;
+    margin-left: 0;
+}
+.entry-note {
+    margin: 4px 0 0;
+    font-size: 12px;
+    opacity: 0.75;
 }
 input:invalid {
     background-color: #f004;

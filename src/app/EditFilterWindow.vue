@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import Window from '../components/Window.vue'
 import DropdownSelect from '../components/DropdownSelect.vue'
+import EntryInput from '../components/EntryInput.vue'
 
 import { METRIC_KEYS, useFileExporter, useGlobal, useTierlist } from '../store';
 import  { currentDate } from '../utils/time';
@@ -82,7 +83,7 @@ async function selectFolder() {
             <tr>
                 <td><label for="filter-release-date">Release Date</label></td>
                 <td>
-                    <input type="date" id="filter-release-date" v-model="tierlist.releaseDateTreshold" />
+                    <EntryInput kind="date" id="filter-release-date" v-model="tierlist.releaseDateTreshold" />
                     <button class="icon-button" @click="tierlist.releaseDateTreshold = currentDate()" title="Reset to Current Date">&#x21bb;</button>
                     <button class="icon-button" @click="tierlist.releaseDateTreshold = '2099-01-01'" title="Set to Max Date">&#x221e;</button>
                 </td>

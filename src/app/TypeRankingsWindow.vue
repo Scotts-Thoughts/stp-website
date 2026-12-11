@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import Window from '../components/Window.vue'
 import { METRIC, useTierlist } from '../store';
 import { useTypeRankings, formatTypeStat } from '../store/type-rankings';
 import { TYPE_STATS, type TypeStatKey } from '../utils/type-stats';
@@ -22,9 +21,6 @@ const rankings = useTypeRankings();
 
 const statKeys = Object.keys(TYPE_STATS) as TypeStatKey[];
 
-// Opens at the right edge, clear of most of the graphic.
-const windowWidth = window.innerWidth;
-
 const summaryLine = computed(() => {
     const b = rankings.breakdown;
     const parts = [`${b.overall?.n ?? 0} Pokémon`, rankings.categoryLabel];
@@ -36,7 +32,13 @@ const summaryLine = computed(() => {
 </script>
 
 <template>
-    <Window title="Type Rankings" :visible="visible" :width="420" :height="0" :resizable="false" :custom-position="{ x: Math.max(0, windowWidth - 440), y: 40 }" @close="$emit('close')">
+    <!-- A fixed panel at the right edge; ViewingTierlist scales the graphic into the space left of it. -->
+    <aside v-if="visible" class="type-rankings-panel">
+        <div class="panel-title">
+            <span>Type Rankings</span>
+            <button class="close" title="Close (Esc)" @click="$emit('close')">×</button>
+        </div>
+        <div class="panel-body">
         <div v-if="!rankings.hasTypes" class="warning">
             No type data for {{ tierlist.activeTierlist.game || 'this game' }}, so types can't be ranked.
         </div>
@@ -102,10 +104,46 @@ const summaryLine = computed(() => {
             <button :disabled="exporting || !rankings.ranking.length" @click="$emit('exportAll')" title="Average, median, best and worst for this metric">Export all 4</button>
             <button :disabled="exporting || !rankings.ranking.length" @click="$emit('exportCsv')" title="Every statistic for every metric, by type">Export CSV</button>
         </div>
-    </Window>
+        </div>
+    </aside>
 </template>
 
 <style scoped>
+.type-rankings-panel {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: var(--type-rankings-panel-width, 400px);
+    z-index: 150;
+    display: flex;
+    flex-direction: column;
+    background-color: #333;
+    color: #fff;
+    border-left: 1px solid #222;
+    font-family: Consolas, monospace;
+    font-size: 18px;
+    text-align: left;
+}
+.panel-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 10px;
+    background-color: #222;
+}
+.panel-title .close {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    font-size: 22px;
+    line-height: 1;
+}
+.panel-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 16px 16px;
+}
 table {
     width: 100%;
 }
@@ -162,7 +200,6 @@ input, select, button {
     list-style: none;
     margin: 10px 0 0;
     padding: 0;
-    max-height: 330px;
     overflow-y: auto;
     font-size: 13px;
 }

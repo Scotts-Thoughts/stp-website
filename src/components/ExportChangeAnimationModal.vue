@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, nextTick, computed } from 'vue';
 import { onClickOutside } from '@vueuse/core';
+import EntryInput from './EntryInput.vue';
 import { useTierlist } from '../store';
 import { orderFromPaste, type PastedLine } from '../utils/order-paste';
 
@@ -180,11 +181,11 @@ function onDragLeaveList(e: DragEvent) {
                 </p>
                 <div class="date-field">
                     <label for="cae-date1">Date 1 (from)</label>
-                    <input id="cae-date1" type="date" v-model="startDate" class="date-input" />
+                    <EntryInput id="cae-date1" kind="date" v-model="startDate" class="date-input" />
                 </div>
                 <div class="date-field">
                     <label for="cae-date2">Date 2 (to)</label>
-                    <input id="cae-date2" type="date" v-model="endDate" class="date-input" />
+                    <EntryInput id="cae-date2" kind="date" v-model="endDate" class="date-input" />
                 </div>
 
                 <div class="sequence-summary">

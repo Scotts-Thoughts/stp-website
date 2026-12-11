@@ -2,6 +2,7 @@
 import { computed, ref, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { METRIC, MetricKeys, useTierlist } from '../store';
 import { formatTimeHM, formatTimeFull, parseTime, parseGameTime } from '../utils/time';
+import EntryInput from './EntryInput.vue';
 
 const props = withDefaults(defineProps<{
     pokemon: string,
@@ -238,9 +239,18 @@ const metrics = computed(() => {
                         <template v-if="isEditable(key) && editValues[key] !== undefined">
                             <div class="edit-label">{{ METRIC[key as MetricKeys]?.title }}: </div>
                             <div class="edit-input-wrapper">
-                                <input
+                                <EntryInput
+                                    v-if="key === 'realtime' || key === 'gametime'"
+                                    :kind="key"
                                     class="edit-input"
-                                    :type="(key === 'realtime' || key === 'gametime') ? 'text' : 'number'"
+                                    v-model="editValues[key]"
+                                    @keydown.enter="saveEdit()"
+                                    @keydown.escape="cancelEdit()"
+                                />
+                                <input
+                                    v-else
+                                    class="edit-input"
+                                    type="number"
                                     v-model="editValues[key]"
                                     @keydown.enter="saveEdit()"
                                     @keydown.escape="cancelEdit()"

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import Window from '../components/Window.vue'
+import EntryInput from '../components/EntryInput.vue'
 import { METRIC, METRIC_TIME_KEYS, type MetricKeys, type ThresholdScheduleEntry, type ThresholdView, useTierlist, useWorkspace } from '../store';
 import { formatTimeHM, formatTimeHMS } from '../utils/time';
 import { THRESHOLD_VIEWS, activeScheduleEntryIndex, ensureThresholdSchedule, getThresholdSchedule, resolveScheduledLabel } from '../utils/threshold-schedule';
@@ -656,7 +657,7 @@ watch(selectedMetric, (metric) => {
                 <button class="add-btn" @click="createSet">+ New</button>
                 <label class="display-date" title="The tierlist display date decides which dated change is in effect">
                     Display date
-                    <input type="date" v-model="tierlist.releaseDateTreshold" />
+                    <EntryInput kind="date" v-model="tierlist.releaseDateTreshold" />
                 </label>
             </div>
 
@@ -726,7 +727,7 @@ watch(selectedMetric, (metric) => {
                         :class="{ active: ei === column.activeIdx }"
                     >
                         <div class="entry-head">
-                            <input type="date" class="entry-date" :value="entry.from" @change="setEntryDate(column.view, entry.from, ($event.target as HTMLInputElement).value)" />
+                            <EntryInput kind="date" class="entry-date" :model-value="entry.from" @commit="setEntryDate(column.view, entry.from, $event)" />
                             <span v-if="ei === column.activeIdx" class="entry-active">in effect</span>
                             <button class="view-btn del" @click="deleteEntry(column.view, entry.from)" title="Delete this change">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
