@@ -95,6 +95,7 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
     ...actions('Export', MAIN, [
         ['export-rerank-video', 'Export Re-Ranking as Video'],
         ['export-change-animation', 'Export Change Animation'],
+        ['export-removal-animation', 'Export Removal Animation (selected fade out)'],
     ]),
     ...actions('Timeline', TIMELINE, [
         ['timeline-snapshot', 'Snapshot'],

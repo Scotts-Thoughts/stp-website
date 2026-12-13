@@ -528,6 +528,25 @@ export const useTierlist = defineStore("tierlist", () => {
         return changed.map(e => e.pkmnName);
     }
 
+    /**
+     * Pokémon with a new run between `date1` (exclusive) and `date2` (inclusive), each with the
+     * most recent run shown on `date1` (`before`) and on `date2` (`after`). Always by most recent
+     * run, whatever the view's category, but with the view's filters and saved State applied.
+     * Pokémon with no earlier run are listed in `firstRuns` (nothing to compare against).
+     */
+    function improvementsBetween(date1: string, date2: string) {
+        const before = new Map(filterAttempts(collectRecentAttempts(makeCutoff(date1, null))).map(e => [e.pkmnName, e.attempt]));
+        const pairs: { pkmnName: string, before: Metrics, after: Metrics }[] = [];
+        const firstRuns: string[] = [];
+        for (const { pkmnName, attempt } of filterAttempts(collectRecentAttempts(makeCutoff(date2, null)))) {
+            const old = before.get(pkmnName);
+            if (old === attempt) continue;
+            if (!old) firstRuns.push(pkmnName);
+            else pairs.push({ pkmnName, before: old, after: attempt });
+        }
+        return { pairs, firstRuns };
+    }
+
     const activeTagList = computed(() => {
         const tags = new Set<string>();
         for (const key in activeTierlist.value.entries) {
@@ -890,6 +909,7 @@ export const useTierlist = defineStore("tierlist", () => {
         labels,
         heldBack,
         featuredBetween,
+        improvementsBetween,
         // states
         states,
         activeStateId,

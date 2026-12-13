@@ -9,7 +9,18 @@ const props = defineProps<{
     visible: boolean
     /** Date the tierlist is currently being viewed on; pre-fills Date 1. */
     date1: string
+    /** Dates and order to come back to (from the step preview) instead of starting fresh. */
+    resume?: ChangeAnimationSetup | null
 }>();
+
+export type ChangeAnimationSetup = {
+    date1: string
+    date2: string
+    /** Reveal order for the sequence (first video first). */
+    order: string[]
+    /** How long each morph takes, in seconds (more seconds = more frames). */
+    morphSec?: number
+};
 
 export type ChangeAnimationExport = {
     date1: string
@@ -18,11 +29,19 @@ export type ChangeAnimationExport = {
     mode: 'sequence' | 'single'
     /** Reveal order for the sequence (first video first). */
     order: string[]
+    /** How long each morph takes, in seconds (more seconds = more frames). */
+    morphSec: number
+    /** Sequence only: skip the start still and the first `startStep` reveals (they were exported already). */
+    startStep?: number
+    /** Sequence only: also save the Metric Improvements list and a card per Pokémon. */
+    improvementCards?: boolean
 };
 
 const emit = defineEmits<{
     close: []
     export: [payload: ChangeAnimationExport]
+    /** Show the tierlist after `step` reveals of the sequence (0 = before the first). */
+    preview: [setup: ChangeAnimationSetup, step: number]
 }>();
 
 const tierlist = useTierlist();
@@ -31,6 +50,36 @@ const popupRef = ref<HTMLDivElement>();
 const startDate = ref<string>(props.date1);
 const endDate = ref<string>(nextDay(props.date1));
 const view = ref<'dates' | 'order'>('dates');
+
+// ── Animation length ──
+// Seconds the morph itself takes (the short holds on each end come on top). Remembered
+// between openings and app restarts.
+const DEFAULT_MORPH_SEC = 1.6;
+const MIN_MORPH_SEC = 0.2;
+const MAX_MORPH_SEC = 60;
+const VIDEO_FPS = 60;
+const MORPH_KEY = 'stp-change-anim-morph-sec';
+
+function clampMorph(v: number): number {
+    if (!Number.isFinite(v)) return DEFAULT_MORPH_SEC;
+    return Math.min(MAX_MORPH_SEC, Math.max(MIN_MORPH_SEC, v));
+}
+function savedMorph(): number {
+    const v = parseFloat(localStorage.getItem(MORPH_KEY) ?? '');
+    return Number.isFinite(v) ? clampMorph(v) : DEFAULT_MORPH_SEC;
+}
+const morphSec = ref<number>(savedMorph());
+const morphValid = computed(() => Number.isFinite(morphSec.value) && morphSec.value >= MIN_MORPH_SEC && morphSec.value <= MAX_MORPH_SEC);
+const morphFrames = computed(() => Math.round((morphValid.value ? morphSec.value : 0) * VIDEO_FPS));
+// Also save Metric Improvements cards with the sequence (remembered).
+const CARDS_KEY = 'stp-change-anim-improvement-cards';
+const improvementCards = ref<boolean>(localStorage.getItem(CARDS_KEY) !== '0');
+watch(improvementCards, v => localStorage.setItem(CARDS_KEY, v ? '1' : '0'));
+
+function commitMorph() {
+    morphSec.value = clampMorph(morphSec.value);
+    localStorage.setItem(MORPH_KEY, String(morphSec.value));
+}
 
 /** YYYY-MM-DD string for the day after `date`; UTC math avoids DST/timezone off-by-one. */
 function nextDay(date: string): string {
@@ -93,10 +142,14 @@ function lineNote(line: PastedLine): string {
 // Re-seed the fields each time the modal opens so Date 1 reflects the current view.
 watch(() => props.visible, async (visible) => {
     if (visible) {
-        startDate.value = props.date1;
-        endDate.value = nextDay(props.date1);
+        const resume = props.resume;
+        startDate.value = resume?.date1 ?? props.date1;
+        endDate.value = resume?.date2 ?? nextDay(props.date1);
         customOrder.value = null;
         applyPaste();
+        // Coming back from the step preview keeps the order it was using (dragged or pasted).
+        if (resume) customOrder.value = [...resume.order];
+        morphSec.value = resume?.morphSec != null ? clampMorph(resume.morphSec) : savedMorph();
         view.value = 'dates';
         await nextTick();
         popupRef.value?.focus();
@@ -117,7 +170,14 @@ function handleKeydown(e: KeyboardEvent) {
 
 function doExport(mode: 'sequence' | 'single') {
     if (!startDate.value || !endDate.value) return;
-    emit('export', { date1: startDate.value, date2: endDate.value, mode, order: [...order.value] });
+    commitMorph();
+    emit('export', { date1: startDate.value, date2: endDate.value, mode, order: [...order.value], morphSec: morphSec.value, improvementCards: improvementCards.value });
+}
+
+function doPreview(step: number) {
+    if (!startDate.value || !endDate.value || order.value.length === 0) return;
+    commitMorph();
+    emit('preview', { date1: startDate.value, date2: endDate.value, order: [...order.value], morphSec: morphSec.value }, step);
 }
 
 // ── Order editing ──
@@ -188,6 +248,32 @@ function onDragLeaveList(e: DragEvent) {
                     <EntryInput id="cae-date2" kind="date" v-model="endDate" class="date-input" />
                 </div>
 
+                <div class="date-field">
+                    <label for="cae-morph">Animation length (seconds)</label>
+                    <div class="morph-row">
+                        <input
+                            id="cae-morph"
+                            type="number"
+                            class="date-input morph-input"
+                            v-model.number="morphSec"
+                            :min="MIN_MORPH_SEC"
+                            :max="MAX_MORPH_SEC"
+                            step="0.1"
+                            @change="commitMorph"
+                            @keydown.enter.prevent="commitMorph"
+                        />
+                        <button
+                            class="link-button"
+                            :disabled="morphSec === DEFAULT_MORPH_SEC"
+                            @click="morphSec = DEFAULT_MORPH_SEC; commitMorph()"
+                        >Default ({{ DEFAULT_MORPH_SEC }} s)</button>
+                    </div>
+                    <span v-if="morphValid" class="hint small">
+                        {{ morphFrames }} frames of movement at {{ VIDEO_FPS }} fps, per video. Longer = slower and smoother.
+                    </span>
+                    <span v-else class="hint small warn">Between {{ MIN_MORPH_SEC }} and {{ MAX_MORPH_SEC }} seconds.</span>
+                </div>
+
                 <div class="sequence-summary">
                     <div class="sequence-summary-header">
                         <span>Reveal order{{ isCustomOrder ? ' (custom)' : ' (worst → best)' }}</span>
@@ -198,13 +284,30 @@ function onDragLeaveList(e: DragEvent) {
                         >Change order…</button>
                     </div>
                     <ol v-if="order.length > 0" class="sequence-list">
-                        <li v-for="name in order" :key="name" :class="{ forgotten: forgottenSet.has(name) }">{{ name }}</li>
+                        <li v-for="(name, i) in order" :key="name" :class="{ forgotten: forgottenSet.has(name) }">
+                            <button
+                                class="step-link"
+                                title="Show the tierlist with every Pokémon up to and including this one revealed"
+                                @click="doPreview(i + 1)"
+                            >{{ name }}</button>
+                        </li>
                     </ol>
+                    <p v-if="order.length > 0" class="hint small">
+                        Click a Pokémon to stop the tierlist there (it and those before it revealed), then
+                        highlight and export stills from that state.
+                        <button class="link-button" @click="doPreview(0)">Show the start</button>
+                    </p>
                     <p v-if="forgottenSet.size" class="hint warn">
                         {{ forgottenSet.size }} not in your pasted list (put at the end).
                     </p>
-                    <p v-else class="hint">No Pokémon change between these dates.</p>
+                    <p v-else-if="order.length === 0" class="hint">No Pokémon change between these dates.</p>
                 </div>
+
+                <label class="cards-option">
+                    <input type="checkbox" v-model="improvementCards" />
+                    Also save Metric Improvements: the list and a card per Pokémon
+                    (how each improved on its previous run)
+                </label>
 
                 <p class="hint">
                     <b>Export Sequence</b> asks for a folder and saves one video per Pokémon, a still
@@ -217,13 +320,13 @@ function onDragLeaveList(e: DragEvent) {
                     <button class="btn btn-secondary" @click="$emit('close')">Cancel</button>
                     <button
                         class="btn btn-secondary"
-                        :disabled="!startDate || !endDate"
+                        :disabled="!startDate || !endDate || !morphValid"
                         title="One video with every change animated at once"
                         @click="doExport('single')"
                     >Single Video</button>
                     <button
                         class="btn btn-primary"
-                        :disabled="!startDate || !endDate || order.length === 0"
+                        :disabled="!startDate || !endDate || !morphValid || order.length === 0"
                         @click="doExport('sequence')"
                     >Export Sequence</button>
                 </div>
@@ -417,6 +520,14 @@ function onDragLeaveList(e: DragEvent) {
     border-color: #007acc;
 }
 
+.morph-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.morph-input { width: 110px; }
+
 .sequence-summary {
     display: flex;
     flex-direction: column;
@@ -444,6 +555,21 @@ function onDragLeaveList(e: DragEvent) {
     line-height: 1.5;
     max-height: 160px;
     overflow-y: auto;
+}
+
+.step-link {
+    background: none;
+    border: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.step-link:hover {
+    color: #4aa8ff;
+    text-decoration: underline;
 }
 
 .link-button {
@@ -658,5 +784,17 @@ function onDragLeaveList(e: DragEvent) {
 .btn-primary:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+}
+.cards-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 10px;
+    font-size: 13px;
+    text-align: left;
+}
+.cards-option input {
+    margin-top: 2px;
+    flex-shrink: 0;
 }
 </style>

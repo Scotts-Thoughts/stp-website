@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, useTemplateRef, onMounted, onUnmounted, nextTick, type ComponentPublicInstance } from 'vue'
+import { ref, computed, watch, useTemplateRef, onMounted, onUnmounted, nextTick, type ComponentPublicInstance } from 'vue'
 import { onKeyDown } from '@vueuse/core';
 
 import { useContextMenu, useFileExporter, useGlobal, useShortcuts, useTierlist, useToast, useWorkspace, useReranking, type PendingInsertion, type ContextMenuOptionArg } from '../store';
@@ -24,7 +24,7 @@ import TierListTableWindow from './TierListTableWindow.vue'
 import Tierlist from '../components/TierList.vue'
 import TimelineView from '../components/TimelineView.vue'
 import QuickCalendarPopup from '../components/QuickCalendarPopup.vue'
-import ExportChangeAnimationModal, { type ChangeAnimationExport } from '../components/ExportChangeAnimationModal.vue'
+import ExportChangeAnimationModal, { type ChangeAnimationExport, type ChangeAnimationSetup } from '../components/ExportChangeAnimationModal.vue'
 import StatesWindow from '../components/StatesWindow.vue'
 import TypeRankingsWindow from './TypeRankingsWindow.vue'
 import TypeRankingsGraphic from '../components/TypeRankingsGraphic.vue'
@@ -32,6 +32,9 @@ import { useTypeRankings, formatTypeStat, TYPE_RANKINGS_SIZE } from '../store/ty
 import { METRIC as METRIC_INFO } from '../store'
 import { rankTypes, TYPE_STATS, type TypeStatKey } from '../utils/type-stats'
 import { buildStpFontCSS } from '../utils/stp-graphics'
+import ImprovementWindow from './ImprovementWindow.vue'
+import ImprovementGraphic from '../components/ImprovementGraphic.vue'
+import { useImprovement } from '../store/improvement'
 import * as htmlToImage from 'html-to-image'
 
 const emit = defineEmits<{
@@ -109,7 +112,7 @@ function updateViewportScale() {
     // Type Rankings: the graphic fits the space left of its control panel (16px margin around it).
     const panel = TYPE_RANKINGS_PANEL_WIDTH;
     // A tall graphic is only 640 wide (in the middle third of the 1920 view), so it can be shown larger.
-    const graphicWidth = TYPE_RANKINGS_SIZE[typeRankings.layout].width;
+    const graphicWidth = improvement.active ? 1920 : TYPE_RANKINGS_SIZE[typeRankings.layout].width;
     const splitScale = Math.min((window.innerWidth - panel - 32) / graphicWidth, (window.innerHeight - 32) / 1080);
     document.documentElement.style.setProperty('--type-rankings-panel-width', `${panel}px`);
     document.documentElement.style.setProperty('--type-rankings-scale', String(Math.max(0.1, splitScale)));
@@ -157,6 +160,8 @@ const prevPopoutState = ref(false);
 const tierlistTableActive = ref(false);
 const quickCalendarActive = ref(false);
 const changeAnimActive = ref(false);
+/** Dates and order the change-animation modal reopens with (set by the step preview). */
+const changeAnimResume = ref<ChangeAnimationSetup | null>(null);
 const statesActive = ref(false);
 const shortcutsWindowActive = ref(false);
 const timelineActive = ref(false);
@@ -165,6 +170,12 @@ const typeRankings = useTypeRankings();
 const typeRankingsGraphic = ref<InstanceType<typeof TypeRankingsGraphic> | null>(null);
 const typeRankingsExporting = ref(false);
 watch(() => typeRankings.layout, () => updateViewportScale());
+const improvement = useImprovement();
+const improvementGraphic = ref<InstanceType<typeof ImprovementGraphic> | null>(null);
+const improvementExporting = ref(false);
+watch(() => improvement.active, () => updateViewportScale());
+/** Both graphic views use the split layout (graphic left, panel right). */
+const graphicMode = computed(() => (typeRankings.active || improvement.active) && !timelineActive.value);
 
 watch([mode], () => {
     // Keep shortcuts active for toggle functionality
@@ -319,7 +330,23 @@ const mainContextMenuOptions: ContextMenuOptionArg[] = [
         id: 'toggle-type-rankings',
         action() {
             typeRankings.active = !typeRankings.active;
-            if (typeRankings.active) timelineActive.value = false;
+            if (typeRankings.active) {
+                timelineActive.value = false;
+                improvement.active = false;
+            }
+        },
+    },
+    {
+        label: () => improvement.active ? "Hide Metric Improvements" : "Show Metric Improvements",
+        id: 'toggle-improvements',
+        action() {
+            if (improvement.active) {
+                improvement.active = false;
+                return;
+            }
+            improvement.open();
+            timelineActive.value = false;
+            typeRankings.active = false;
         },
     },
     {
@@ -456,11 +483,24 @@ const mainContextMenuOptions: ContextMenuOptionArg[] = [
         label: 'Export Change Animation',
         id: 'export-change-animation',
         action() {
+            // Opens in the browser build too: the step preview works there, the exports say they need the desktop app.
+            changeAnimResume.value = sequencePreview.value ? previewSetup(sequencePreview.value) : null;
+            changeAnimActive.value = true;
+        }
+    },
+    {
+        label: 'Export Removal Animation',
+        id: 'export-removal-animation',
+        action() {
             if (!window.electronVideo) {
                 toast.addToast('Video export requires the desktop app', 'error');
                 return;
             }
-            changeAnimActive.value = true;
+            if (tierlist.selectedPkmn.size === 0) {
+                toast.addToast('Select the Pokémon to remove first', 'warning', { timeout: 2500 });
+                return;
+            }
+            exportRemovalAnimation();
         }
     },
     {
@@ -542,6 +582,7 @@ onKeyDown('Escape', (e) => {
     shortcutsWindowActive.value = false;
     timelineActive.value = false;
     typeRankings.active = false;
+    improvement.active = false;
     e.preventDefault();
 });
 
@@ -612,6 +653,84 @@ async function exportTypeRankingsPng(all: boolean) {
     }
     if (failures.length) toast.addToast(`Export failed: ${failures.join('; ')}`, 'error', { timeout: 6000 });
     else toast.addToast(saved.length === 1 ? `Saved ${saved[0]}` : `Saved ${saved.length} type ranking graphics`, 'success', { timeout: 3000 });
+}
+
+/// METRIC IMPROVEMENTS EXPORT ///
+
+/**
+ * While an export runs: the card it draws (a Pokémon, or null for the list) instead of the
+ * panel's choice. undefined otherwise.
+ */
+const improvementCard = ref<string | null | undefined>(undefined);
+
+/** The improvement graphic as a 1920x1080 PNG data URL, as it is drawn now. */
+async function captureImprovement(fontEmbedCSS: string): Promise<string> {
+    await nextTick();
+    await nextPaint();
+    const el = improvementGraphic.value?.root;
+    if (!el) throw new Error('The improvement graphic is not shown');
+    await Promise.all(Array.from(el.querySelectorAll('img')).map(img => img.decode().catch(() => undefined)));
+    return htmlToImage.toPng(el, { width: 1920, height: 1080, pixelRatio: 1, cacheBust: false, fontEmbedCSS });
+}
+
+function listFilePrefix(): string {
+    return fileSlug(tierlist.activeTierlist.filename.replace(/\.json$/i, '') || tierlist.activeTierlist.name) + '-';
+}
+
+/**
+ * Saves improvement graphics with `save` (filename, data URL): the list, or one card per
+ * Pokémon in the list's order (`improvement-1-meganium.png`, ...). Shows the graphic while it
+ * works and puts the view back afterwards.
+ */
+async function saveImprovementPngs(each: boolean, save: (filename: string, dataUrl: string) => Promise<string | null>, card: string | null = null) {
+    const wasActive = improvement.active;
+    const failures: string[] = [];
+    let saved = 0;
+    improvement.active = true;
+    try {
+        const fontEmbedCSS = await buildStpFontCSS();
+        const jobs: { filename: string, card: string | null }[] = each
+            ? improvement.rows.filter(r => !r.pending).map((r, i) => ({ filename: `improvement-${i + 1}-${fileSlug(r.pkmnName)}.png`, card: r.pkmnName }))
+            : card
+                ? [{ filename: `improvement-${fileSlug(card)}.png`, card }]
+                : [{ filename: `improvement-${improvement.date1}-to-${improvement.date2}.png`, card: null }];
+        for (const job of jobs) {
+            improvementCard.value = job.card;
+            try {
+                const error = await save(listFilePrefix() + job.filename, await captureImprovement(fontEmbedCSS));
+                if (error) failures.push(`${job.filename}: ${error}`); else saved++;
+            } catch (e) {
+                failures.push(`${job.filename}: ${e}`);
+            }
+        }
+    } finally {
+        improvementCard.value = undefined;
+        improvement.active = wasActive;
+        await nextTick();
+    }
+    return { saved, failures };
+}
+
+/**
+ * The panel's buttons: Export PNG (what the panel shows: the list or one card) and Export each
+ * Pokémon, into a folder the user picks (downloads in the browser).
+ */
+async function exportImprovementPngs(each: boolean) {
+    if (improvementExporting.value) return;
+    const folder = window.electronDialog ? await window.electronDialog.selectFolder() : null;
+    if (window.electronDialog && !folder) return;
+    improvementExporting.value = true;
+    try {
+        const { saved, failures } = await saveImprovementPngs(each, async (filename, dataUrl) => {
+            if (!folder) { downloadUrl(filename, dataUrl); return null; }
+            const res = await window.electronDialog!.saveFile(folder, filename, dataUrl);
+            return res.success ? null : String(res.error);
+        }, each ? null : improvement.focus);
+        if (failures.length) toast.addToast(`Export failed: ${failures.join('; ')}`, 'error', { timeout: 6000 });
+        else toast.addToast(saved === 1 ? 'Saved the improvement graphic' : `Saved ${saved} improvement cards`, 'success', { timeout: 3000 });
+    } finally {
+        improvementExporting.value = false;
+    }
 }
 
 /** Every statistic of every metric by type, plus each type's rank by each statistic, as a CSV. */
@@ -748,8 +867,86 @@ function makeRecordingToaster(prefix = '') {
     };
 }
 
+// ── Step preview: stop the change sequence after any reveal ──
+// Shows exactly the state the sequence export draws after `step` reveals (0 = date 1), so stills
+// can be exported from the middle of a sequence with the normal tools (highlight, Export as PNG).
+
+type SequencePreview = ChangeAnimationSetup & {
+    step: number
+    /** Display date to go back to when the preview is closed. */
+    returnDate: string
+};
+const sequencePreview = ref<SequencePreview | null>(null);
+
+function previewSetup(p: SequencePreview): ChangeAnimationSetup {
+    return { date1: p.date1, date2: p.date2, order: [...p.order], morphSec: p.morphSec };
+}
+
+/** The display date the tierlist shows at step `step`. */
+function previewDate(p: SequencePreview): string {
+    return p.step === 0 ? p.date1 : p.date2;
+}
+
+function applyPreviewStep() {
+    const p = sequencePreview.value;
+    if (!p) return;
+    tierlist.releaseDateTreshold = previewDate(p);
+    // Same states as exportChangeSequence: step 0 is plain date 1, step k is date 2 with
+    // everything after the k-th Pokémon still at date 1.
+    tierlist.heldBack = p.step > 0 && p.step < p.order.length
+        ? { names: new Set(p.order.slice(p.step)), date: parseDate(p.date1) }
+        : null;
+}
+
+function startSequencePreview(setup: ChangeAnimationSetup, step: number) {
+    changeAnimActive.value = false;
+    const returnDate = sequencePreview.value?.returnDate ?? tierlist.releaseDateTreshold;
+    sequencePreview.value = { ...setup, order: [...setup.order], step: Math.max(0, Math.min(step, setup.order.length)), returnDate };
+    applyPreviewStep();
+}
+
+function stepSequencePreview(delta: number) {
+    const p = sequencePreview.value;
+    if (!p) return;
+    const step = Math.max(0, Math.min(p.step + delta, p.order.length));
+    if (step === p.step) return;
+    p.step = step;
+    applyPreviewStep();
+}
+
+/** Leave the preview; `restore` puts the display date back to where it was before. */
+function endSequencePreview(restore: boolean) {
+    const p = sequencePreview.value;
+    if (!p) return;
+    sequencePreview.value = null;
+    tierlist.heldBack = null;
+    if (restore) tierlist.releaseDateTreshold = p.returnDate;
+}
+
+function reopenChangeAnimation() {
+    if (!sequencePreview.value) return;
+    changeAnimResume.value = previewSetup(sequencePreview.value);
+    changeAnimActive.value = true;
+}
+
+/** Export the sequence from the step being previewed on (earlier files are skipped). */
+function exportRestOfSequence() {
+    const p = sequencePreview.value;
+    if (!p || p.step >= p.order.length) return;
+    exportChangeAnimation({ ...previewSetup(p), morphSec: p.morphSec ?? 1.6, mode: 'sequence', startStep: p.step,
+        improvementCards: localStorage.getItem('stp-change-anim-improvement-cards') !== '0' });
+}
+
+// Any other change of date or tierlist ends the preview (the held-back state would be wrong).
+watch(() => tierlist.releaseDateTreshold, (d) => {
+    const p = sequencePreview.value;
+    if (p && d !== previewDate(p)) endSequencePreview(false);
+});
+watch(() => tierlist.activeTierlist, () => endSequencePreview(false));
+
 function exportChangeAnimation(payload: ChangeAnimationExport) {
     changeAnimActive.value = false;
+    endSequencePreview(true);
     if (!window.electronVideo) {
         toast.addToast('Video export requires the desktop app', 'error');
         return;
@@ -759,7 +956,7 @@ function exportChangeAnimation(payload: ChangeAnimationExport) {
 }
 
 // Export a "change animation" morphing the tierlist from date1's state to date2's state.
-async function exportSingleChangeAnimation(payload: { date1: string, date2: string }) {
+async function exportSingleChangeAnimation(payload: { date1: string, date2: string, morphSec: number }) {
     if (!root.value) return;
 
     // Preserve the current view + selection so we can restore it after capture.
@@ -777,6 +974,7 @@ async function exportSingleChangeAnimation(payload: { date1: string, date2: stri
             wrapperEl: root.value,
             applyFrom: () => setViewDate(payload.date1),
             applyTo: () => setViewDate(payload.date2),
+            morphSec: payload.morphSec,
             onProgress: toaster.onProgress,
         });
     } finally {
@@ -791,10 +989,54 @@ async function exportSingleChangeAnimation(payload: { date1: string, date2: stri
     }
 }
 
-/** Lowercase, filesystem-safe version of a PokÃ©mon / type name for export filenames. */
+/**
+ * Export the selected Pokémon being taken off the tierlist: it starts as the tierlist looks now
+ * (without the selection glow), the selected results fade out and the rest slide together to
+ * close the gaps, ending where "Hide Selected" would. The view and selection are put back after,
+ * so nothing stays hidden. The length is Export Change Animation's "Animation length".
+ */
+async function exportRemovalAnimation(outputPath?: string) {
+    if (!root.value) return;
+    const removed = [...tierlist.selectedPkmn];
+    const prevExcluded = [...tierlist.excludePokemonList];
+    const prevPopout = global.popoutActive;
+    const storedSec = Number(localStorage.getItem('stp-change-anim-morph-sec'));
+    const morphSec = Number.isFinite(storedSec) && storedSec >= 0.2 && storedSec <= 60 ? storedSec : 1.6;
+
+    global.popoutActive = false;
+    tierlist.selectedPkmn.clear();
+    exportScroll = tierRows().map(row => row.scrollLeft);
+    const toaster = makeRecordingToaster();
+
+    try {
+        await recordChangeAnimation({
+            wrapperEl: root.value,
+            async applyFrom() {
+                tierlist.excludePokemonList = [...prevExcluded];
+                await settleView();
+            },
+            async applyTo() {
+                tierlist.excludePokemonList = [...prevExcluded, ...removed.filter(n => !prevExcluded.includes(n))];
+                await settleView();
+            },
+            morphSec,
+            outputPath,
+            onProgress: toaster.onProgress,
+        });
+    } finally {
+        toaster.dismiss();
+        tierlist.excludePokemonList = prevExcluded;
+        global.popoutActive = prevPopout;
+        for (const n of removed) tierlist.selectedPkmn.add(n);
+        await settleView();
+        exportScroll = null;
+    }
+}
+
+/** Lowercase, filesystem-safe version of a Pokémon / type name for export filenames. */
 function fileSlug(name: string): string {
     return name
-        .replace(/â™€/g, '-f').replace(/â™‚/g, '-m')
+        .replace(/♀/g, '-f').replace(/♂/g, '-m')
         .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
@@ -807,16 +1049,16 @@ function displayedRanking(): string[] {
 }
 
 /**
- * The full graphics package for a video that features several PokÃ©mon released on the same
- * date: one change video per PokÃ©mon (revealed one by one, in `order`), plus stills. Each
+ * The full graphics package for a video that features several Pokémon released on the same
+ * date: one change video per Pokémon (revealed one by one, in `order`), plus stills. Each
  * name below is prefixed with the tierlist's file name, e.g. `gen3-firered-postgame-0-start.png`:
  *
  *   0-start.png                   the tierlist before the first reveal
- *   1-<pkmn>.mov                  reveals the first PokÃ©mon
+ *   1-<pkmn>.mov                  reveals the first Pokémon
  *   1a-<pkmn>.png                 ...then highlights it
  *   1b-below-<neighbor>.png       highlights the result one rank below it
  *   1c-above-<neighbor>.png       highlights the result one rank above it
- *   2-<pkmn>.mov, 2a..2c          ...and so on for each PokÃ©mon
+ *   2-<pkmn>.mov, 2a..2c          ...and so on for each Pokémon
  *   type-<type>.png               the final tierlist filtered to each type among the revealed
  *
  * Leaves the view on date 2.
@@ -825,8 +1067,10 @@ async function exportChangeSequence(payload: ChangeAnimationExport) {
     if (!root.value || !window.electronDialog) return;
     const wrapperEl = root.value;
     const { date1, date2, order } = payload;
+    // Resuming from the step preview: files up to `startStep` were exported before.
+    const startStep = Math.max(0, Math.min(payload.startStep ?? 0, order.length));
     if (order.length === 0) {
-        toast.addToast('No PokÃ©mon change between these dates', 'warning');
+        toast.addToast('No Pokémon change between these dates', 'warning');
         return;
     }
 
@@ -845,7 +1089,7 @@ async function exportChangeSequence(payload: ChangeAnimationExport) {
     exportScroll = tierRows().map(row => row.scrollLeft);
 
     const heldDate = parseDate(date1);
-    // State k: date 2 with everything after the k-th PokÃ©mon of `order` still held back at date 1.
+    // State k: date 2 with everything after the k-th Pokémon of `order` still held back at date 1.
     async function applyStep(k: number) {
         tierlist.releaseDateTreshold = date2;
         tierlist.heldBack = k < order.length ? { names: new Set(order.slice(k)), date: heldDate } : null;
@@ -876,11 +1120,13 @@ async function exportChangeSequence(payload: ChangeAnimationExport) {
     try {
         captureOpts = buildCaptureOpts(await buildFontEmbedCSS());
 
-        toaster.status('Saving start still...');
-        await setViewDate(date1);
-        await saveStill('0-start.png');
+        if (startStep === 0) {
+            toaster.status('Saving start still...');
+            await setViewDate(date1);
+            await saveStill('0-start.png');
+        }
 
-        for (let i = 0; i < order.length; i++) {
+        for (let i = startStep; i < order.length; i++) {
             const n = i + 1;
             const name = order[i];
             const slug = fileSlug(name);
@@ -893,6 +1139,7 @@ async function exportChangeSequence(payload: ChangeAnimationExport) {
                 applyTo: () => applyStep(n),
                 outputPath: joinPath(`${n}-${slug}.mov`),
                 captureOpts,
+                morphSec: payload.morphSec,
                 onProgress: toaster.onProgress,
             });
             if (!ok) {
@@ -901,7 +1148,7 @@ async function exportChangeSequence(payload: ChangeAnimationExport) {
             }
             saved++;
 
-            // The recorder leaves the tierlist in the end state (PokÃ©mon n revealed).
+            // The recorder leaves the tierlist in the end state (Pokémon n revealed).
             toaster.status('Saving highlight stills...');
             await applyStep(n);
             await saveStill(`${n}a-${slug}.png`, name);
@@ -913,7 +1160,7 @@ async function exportChangeSequence(payload: ChangeAnimationExport) {
             if (above) await saveStill(`${n}c-above-${fileSlug(above)}.png`, above);
         }
 
-        // One still of the final tierlist per type among the revealed PokÃ©mon.
+        // One still of the final tierlist per type among the revealed Pokémon.
         if (failures.length === 0) {
             const game = tierlist.activeTierlist.game;
             if (!hasPokedexData(game)) {
@@ -932,6 +1179,29 @@ async function exportChangeSequence(payload: ChangeAnimationExport) {
                     tierlist.includeTypeList = [type];
                     await saveStill(`type-${fileSlug(type)}.png`);
                 }
+                tierlist.includeTypeList = prevTypes;
+            }
+        }
+
+        // Metric Improvements: the list and one card per Pokémon, in the reveal order.
+        if (failures.length === 0 && payload.improvementCards) {
+            toaster.status('Saving improvement cards...');
+            const prev = { date1: improvement.date1, date2: improvement.date2, orderText: improvement.orderText };
+            improvement.date1 = date1;
+            improvement.date2 = date2;
+            improvement.orderText = order.join('\n');
+            try {
+                const save = async (filename: string, dataUrl: string) => {
+                    const res = await window.electronDialog!.saveFile(folder!, filename, dataUrl);
+                    return res.success ? null : String(res.error);
+                };
+                for (const each of [false, true]) {
+                    const r = await saveImprovementPngs(each, save);
+                    saved += r.saved;
+                    failures.push(...r.failures);
+                }
+            } finally {
+                Object.assign(improvement, prev);
             }
         }
     } finally {
@@ -1021,13 +1291,14 @@ onKeyDown((e) => shortcuts.matches('play-reranking', e), async (e) => {
 <template>
     <div
         class="wrapper"
-        :class="{ 'exporting': fileexporter.exportInProgress, 'obs-mode': global.obsPresent, 'type-rankings-mode': typeRankings.active && !timelineActive, 'type-rankings-tall': typeRankings.active && !timelineActive && typeRankings.layout === 'tall' }"
+        :class="{ 'exporting': fileexporter.exportInProgress, 'obs-mode': global.obsPresent, 'type-rankings-mode': graphicMode, 'type-rankings-tall': graphicMode && !improvement.active && typeRankings.layout === 'tall' }"
         ref="root"
         @dragover="onDragOver"
         @dragleave="onDragLeave"
         @drop="onDrop"
     >
         <TimelineView v-if="timelineActive" ref="timelineRef" @close="timelineActive = false" />
+        <ImprovementGraphic v-else-if="improvement.active" ref="improvementGraphic" :pokemon="improvementCard !== undefined ? improvementCard : improvement.focus" />
         <TypeRankingsGraphic v-else-if="typeRankings.active" ref="typeRankingsGraphic" />
         <Tierlist v-else :context-menu-options="mainContextMenuOptions" @restore-context-menu="setupMainContextMenu" />
         <!-- Drop overlay -->
@@ -1049,6 +1320,13 @@ onKeyDown((e) => shortcuts.matches('play-reranking', e), async (e) => {
             @export-all="exportTypeRankingsPng(true)"
             @export-csv="exportTypeRankingsCsv"
         />
+        <ImprovementWindow
+            :visible="improvement.active && improvementCard === undefined"
+            :exporting="improvementExporting"
+            @close="improvement.active = false"
+            @export-list="exportImprovementPngs(false)"
+            @export-each="exportImprovementPngs(true)"
+        />
         <InsertMetricsWindow :visible="mode === Mode.INSERT_METRIC"  @close="mode = Mode.VIEWING" />
         <InsertCsvMetricsWindow :visible="mode === Mode.INSERT_CSV_METRIC" :initialFile="droppedFile" :cachedDate="cachedCsvDate" @close="onCsvWindowClose" @imported="onCsvImported" />
         <EditMetricsWindow   :visible="mode === Mode.EDIT_METRIC"    @close="mode = Mode.VIEWING" />
@@ -1062,9 +1340,34 @@ onKeyDown((e) => shortcuts.matches('play-reranking', e), async (e) => {
         <ExportChangeAnimationModal
             :visible="changeAnimActive"
             :date1="tierlist.releaseDateTreshold"
+            :resume="changeAnimResume"
             @close="changeAnimActive = false"
             @export="exportChangeAnimation"
+            @preview="startSequencePreview"
         />
+        <!-- Step preview controls; outside the wrapper, so exports don't show them. -->
+        <div v-if="sequencePreview && !fileexporter.exportInProgress" class="sequence-preview-bar">
+            <button class="spb-button" :disabled="sequencePreview.step === 0" title="Previous step" @click="stepSequencePreview(-1)">◀</button>
+            <span class="spb-label">
+                <template v-if="sequencePreview.step === 0">Start: before any reveal ({{ sequencePreview.date1 }})</template>
+                <template v-else>
+                    {{ sequencePreview.step }}/{{ sequencePreview.order.length }}:
+                    <b>{{ sequencePreview.order[sequencePreview.step - 1] }}</b> revealed
+                    <span v-if="sequencePreview.step < sequencePreview.order.length" class="spb-next">
+                        · next {{ sequencePreview.order[sequencePreview.step] }}
+                    </span>
+                </template>
+            </span>
+            <button class="spb-button" :disabled="sequencePreview.step >= sequencePreview.order.length" title="Next step" @click="stepSequencePreview(1)">▶</button>
+            <button class="spb-button spb-text" title="Back to the change animation window, with this order" @click="reopenChangeAnimation">Order…</button>
+            <button
+                class="spb-button spb-text"
+                :disabled="sequencePreview.step >= sequencePreview.order.length"
+                :title="`Export the sequence from reveal ${sequencePreview.step + 1} on (files ${sequencePreview.step + 1}-… and the type stills)`"
+                @click="exportRestOfSequence"
+            >Export rest</button>
+            <button class="spb-button" title="Stop previewing (back to the date you were on)" @click="endSequencePreview(true)">×</button>
+        </div>
         <StatesWindow
             :visible="statesActive"
             @close="statesActive = false"
@@ -1122,6 +1425,43 @@ onKeyDown((e) => shortcuts.matches('play-reranking', e), async (e) => {
     top: auto;
     left: auto;
 }
+
+/* Change-sequence step preview controls */
+.sequence-preview-bar {
+    position: fixed;
+    top: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 900;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    background-color: rgba(30, 30, 30, 0.95);
+    border: 1px solid #007acc;
+    border-radius: 6px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+    color: #eee;
+    font: 14px 'Play', sans-serif;
+    white-space: nowrap;
+}
+
+.spb-label { padding: 0 6px; }
+.spb-next { color: #999; }
+
+.spb-button {
+    background-color: #333;
+    border: 1px solid #444;
+    border-radius: 4px;
+    color: #ccc;
+    min-width: 28px;
+    height: 26px;
+    padding: 0 6px;
+    cursor: pointer;
+}
+
+.spb-button:hover:not(:disabled) { background-color: #444; color: #fff; }
+.spb-button:disabled { opacity: 0.35; cursor: not-allowed; }
 
 /* Drop overlay */
 .drop-overlay {
