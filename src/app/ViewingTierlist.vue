@@ -28,7 +28,7 @@ import ExportChangeAnimationModal, { type ChangeAnimationExport } from '../compo
 import StatesWindow from '../components/StatesWindow.vue'
 import TypeRankingsWindow from './TypeRankingsWindow.vue'
 import TypeRankingsGraphic from '../components/TypeRankingsGraphic.vue'
-import { useTypeRankings, formatTypeStat } from '../store/type-rankings'
+import { useTypeRankings, formatTypeStat, TYPE_RANKINGS_SIZE } from '../store/type-rankings'
 import { METRIC as METRIC_INFO } from '../store'
 import { rankTypes, TYPE_STATS, type TypeStatKey } from '../utils/type-stats'
 import { buildStpFontCSS } from '../utils/stp-graphics'
@@ -108,7 +108,9 @@ function updateViewportScale() {
 
     // Type Rankings: the graphic fits the space left of its control panel (16px margin around it).
     const panel = TYPE_RANKINGS_PANEL_WIDTH;
-    const splitScale = Math.min((window.innerWidth - panel - 32) / 1920, (window.innerHeight - 32) / 1080);
+    // A tall graphic is only 640 wide (in the middle third of the 1920 view), so it can be shown larger.
+    const graphicWidth = TYPE_RANKINGS_SIZE[typeRankings.layout].width;
+    const splitScale = Math.min((window.innerWidth - panel - 32) / graphicWidth, (window.innerHeight - 32) / 1080);
     document.documentElement.style.setProperty('--type-rankings-panel-width', `${panel}px`);
     document.documentElement.style.setProperty('--type-rankings-scale', String(Math.max(0.1, splitScale)));
 }
@@ -162,6 +164,7 @@ const timelineRef = ref<ComponentPublicInstance | null>(null);
 const typeRankings = useTypeRankings();
 const typeRankingsGraphic = ref<InstanceType<typeof TypeRankingsGraphic> | null>(null);
 const typeRankingsExporting = ref(false);
+watch(() => typeRankings.layout, () => updateViewportScale());
 
 watch([mode], () => {
     // Keep shortcuts active for toggle functionality
@@ -546,16 +549,17 @@ onKeyDown('Escape', (e) => {
 
 const nextPaint = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
-/** The type rankings graphic as a 1920x1080 PNG data URL, as it is drawn now. */
+/** The type rankings graphic as a PNG data URL (1920x1080, or 640x1080 when tall), as it is drawn now. */
 async function captureTypeRankings(fontEmbedCSS: string): Promise<string> {
     await nextTick();
     await nextPaint();
     const el = typeRankingsGraphic.value?.root;
     if (!el) throw new Error('The type rankings graphic is not shown');
     await Promise.all(Array.from(el.querySelectorAll('img')).map(img => img.decode().catch(() => undefined)));
+    const { width, height } = TYPE_RANKINGS_SIZE[typeRankings.layout];
     return htmlToImage.toPng(el, {
-        width: 1920,
-        height: 1080,
+        width,
+        height,
         pixelRatio: 1,
         cacheBust: false,
         fontEmbedCSS,
@@ -588,7 +592,7 @@ async function exportTypeRankingsPng(all: boolean) {
         const fontEmbedCSS = await buildStpFontCSS();
         for (const stat of stats) {
             typeRankings.stat = stat;
-            const filename = `${typeRankingsPrefix()}${fileSlug(typeRankings.metric)}-${stat}.png`;
+            const filename = `${typeRankingsPrefix()}${fileSlug(typeRankings.metric)}-${stat}${typeRankings.layout === 'tall' ? '-tall' : ''}.png`;
             try {
                 const dataUrl = await captureTypeRankings(fontEmbedCSS);
                 if (folder) {
@@ -1017,7 +1021,7 @@ onKeyDown((e) => shortcuts.matches('play-reranking', e), async (e) => {
 <template>
     <div
         class="wrapper"
-        :class="{ 'exporting': fileexporter.exportInProgress, 'obs-mode': global.obsPresent, 'type-rankings-mode': typeRankings.active && !timelineActive }"
+        :class="{ 'exporting': fileexporter.exportInProgress, 'obs-mode': global.obsPresent, 'type-rankings-mode': typeRankings.active && !timelineActive, 'type-rankings-tall': typeRankings.active && !timelineActive && typeRankings.layout === 'tall' }"
         ref="root"
         @dragover="onDragOver"
         @dragleave="onDragLeave"
@@ -1097,6 +1101,10 @@ onKeyDown((e) => shortcuts.matches('play-reranking', e), async (e) => {
     top: 50%;
     left: calc((100vw - var(--type-rankings-panel-width, 400px)) / 2);
     transform: translate(-50%, -50%) scale(var(--type-rankings-scale, 0.5));
+}
+/* A tall graphic is the left 640px of the 1920 view: move the view right so the graphic is centred. */
+.wrapper.type-rankings-mode.type-rankings-tall:not(.exporting) {
+    left: calc((100vw - var(--type-rankings-panel-width, 400px)) / 2 + 640px * var(--type-rankings-scale, 0.5));
 }
 
 /* For OBS, render at natural size without scaling - OBS handles the display scaling */

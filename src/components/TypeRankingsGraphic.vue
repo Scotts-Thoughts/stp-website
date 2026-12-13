@@ -7,7 +7,8 @@ import { resolvePokemonImagePath } from '../utils/pokemon/images';
 import { STP, typeColour, barGradient, medal, inkOn, withAlpha, legible } from '../utils/stp-graphics';
 
 /**
- * A 1920x1080 ranking of the types, drawn like the Battle Simulator's exported graphics: a dark
+ * A ranking of the types, 1920x1080 ("wide") or one 640x1080 column ("tall", to put several side
+ * by side), drawn like the Battle Simulator's exported graphics: a dark
  * card with cut corners, an accent strip (the top type's colour), Play type, hexagon rank plates
  * and gradient bars. Exported as a PNG by ViewingTierlist (exportTypeRankings).
  */
@@ -18,7 +19,11 @@ const rankings = useTypeRankings();
 const root = useTemplateRef<HTMLElement>('root');
 defineExpose({ root });
 
-const W = 1840, H = 1000; // the card, inside 40px of transparent margin
+const tall = computed(() => rankings.layout === 'tall');
+// The card, inside transparent margin: 40px all round when wide; 20px at the sides when tall,
+// so three tall graphics side by side leave 40px between cards.
+const W = computed(() => tall.value ? 600 : 1840);
+const H = 1000;
 
 const rows = computed(() => rankings.ranking);
 const top = computed(() => rows.value[0]);
@@ -61,7 +66,7 @@ const note = computed(() => {
 const PER_COLUMN = 9;
 const columns = computed(() => {
     const list = rows.value;
-    if (list.length <= PER_COLUMN) return [list];
+    if (tall.value || list.length <= PER_COLUMN) return [list];
     const half = Math.ceil(list.length / 2);
     return [list.slice(0, half), list.slice(half)];
 });
@@ -78,12 +83,15 @@ function subline(row: (typeof rows.value)[number]) {
     return row.names.length ? `${count} - ${row.names.join(', ')}` : count;
 }
 
-// Cut corners: 63px top left, 10px elsewhere; the inner card sits 4px lower along the top
-// and the long cut, which leaves the accent strip showing there.
-const CUT = 63, C = 10, S = 4;
-const outerClip = `polygon(${CUT}px 0, ${W - C}px 0, ${W}px ${C}px, ${W}px ${H - C}px, ${W - C}px ${H}px, ${C}px ${H}px, 0 ${H - C}px, 0 ${CUT}px)`;
-const d = CUT + S * Math.SQRT2;
-const innerClip = `polygon(${d - S}px ${S}px, ${W - C + S}px ${S}px, ${W}px ${C + S}px, ${W}px ${H - C}px, ${W - C}px ${H}px, ${C}px ${H}px, 0 ${H - C}px, 0 ${d}px)`;
+// Cut corners: a long cut top left (63px wide, 34px tall), 10px elsewhere. The inner card sits 4px
+// lower along the top and the long cut, which leaves the accent strip showing there; at the top
+// right it follows the outer edge, so the strip stops where the top edge ends.
+const CUT = computed(() => tall.value ? 34 : 63);
+const C = 10, S = 4;
+const outerClip = computed(() => { const w = W.value, cut = CUT.value;
+    return `polygon(${cut}px 0, ${w - C}px 0, ${w}px ${C}px, ${w}px ${H - C}px, ${w - C}px ${H}px, ${C}px ${H}px, 0 ${H - C}px, 0 ${cut}px)`; });
+const innerClip = computed(() => { const w = W.value, d = CUT.value + S * Math.SQRT2;
+    return `polygon(${d - S}px ${S}px, ${w - C + S}px ${S}px, ${w}px ${C}px, ${w}px ${H - C}px, ${w - C}px ${H}px, ${C}px ${H}px, 0 ${H - C}px, 0 ${d}px)`; });
 
 const cardStyle = computed(() => ({
     background: [
@@ -92,12 +100,12 @@ const cardStyle = computed(() => ({
         `linear-gradient(${withAlpha(accent.value, 0.16)}, transparent 140px)`,
         `linear-gradient(${withAlpha(STP.panel2, STP.alpha)}, ${withAlpha(STP.panel, STP.alpha)})`,
     ].join(', '),
-    clipPath: innerClip,
+    clipPath: innerClip.value,
 }));
 </script>
 
 <template>
-    <div class="type-rankings-graphic" ref="root">
+    <div class="type-rankings-graphic" :class="{ tall }" ref="root">
         <div class="card-edge" :style="{ background: accent, clipPath: outerClip }">
             <div class="card" :style="cardStyle">
                 <header>
@@ -105,7 +113,7 @@ const cardStyle = computed(() => ({
                         <div class="kicker">{{ kicker }}</div>
                         <div class="title">{{ title }}</div>
                     </div>
-                    <div class="headline" v-if="top">
+                    <div class="headline" v-if="top && !tall">
                         <img class="headline-icon" :src="`./images/type-icons-circular/${top.summary.type.toLowerCase()}.webp`" />
                         <div class="headline-text">
                             <div class="kicker">{{ headlineLabel }}</div>
@@ -337,5 +345,91 @@ header {
     color: #9AA1B2;
     white-space: nowrap;
     overflow: hidden;
+}
+
+/* Tall: one 640x1080 column at the left of the 1920-wide view (ViewingTierlist centres it). */
+.type-rankings-graphic.tall {
+    width: 640px;
+}
+.tall .card-edge {
+    left: 20px;
+    width: 600px;
+}
+.tall .card {
+    padding: 0 24px;
+}
+.tall header {
+    height: auto;
+    display: block;
+    padding: 26px 0 14px 0;
+}
+.tall .kicker {
+    font-size: 15px;
+    letter-spacing: 0.1em;
+    white-space: normal;
+    line-height: 1.3;
+}
+.tall .title {
+    font-size: 38px;
+    line-height: 1.1;
+    margin-top: 4px;
+}
+.tall .body {
+    padding-top: 12px;
+    padding-bottom: 10px;
+    min-height: 0;
+}
+.tall .column {
+    gap: 3px;
+}
+.tall .row {
+    height: auto;
+    flex: 1 1 0;
+    min-height: 0;
+    max-height: 60px;
+    gap: 10px;
+    padding: 0 10px 0 8px;
+}
+.tall .plate {
+    width: 44px;
+    height: 30px;
+    font-size: 19px;
+    clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 10px 100%, 0 50%);
+}
+.tall .type-icon {
+    width: 34px;
+    height: 34px;
+}
+.tall .body .names {
+    width: 128px;
+}
+.tall .type-name {
+    font-size: 22px;
+}
+.tall .sub {
+    font-size: 13px;
+}
+.tall .track {
+    height: 14px;
+}
+.tall .value {
+    width: auto;
+    min-width: 70px;
+    font-size: 22px;
+}
+.tall .art {
+    width: 42px;
+    height: 42px;
+}
+.tall .art img {
+    max-width: 42px;
+    max-height: 42px;
+}
+.tall .note {
+    height: auto;
+    padding: 12px 0 18px;
+    font-size: 15px;
+    line-height: 1.35;
+    white-space: normal;
 }
 </style>

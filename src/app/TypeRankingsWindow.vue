@@ -76,6 +76,15 @@ const summaryLine = computed(() => {
                     <td><input id="tr-min" type="number" min="1" max="20" v-model.number="rankings.minCount" /></td>
                 </tr>
                 <tr>
+                    <td><label>Layout</label></td>
+                    <td class="stat-buttons">
+                        <button :class="{ selected: rankings.layout === 'wide' }" @click="rankings.layout = 'wide'"
+                            title="1920x1080, the types in one or two columns">Wide</button>
+                        <button :class="{ selected: rankings.layout === 'tall' }" @click="rankings.layout = 'tall'"
+                            title="640x1080, the types in one column: three fill a 1080p screen side by side">Tall</button>
+                    </td>
+                </tr>
+                <tr>
                     <td><label for="tr-mons">Pokémon art</label></td>
                     <td class="checkbox"><input id="tr-mons" type="checkbox" v-model="rankings.showPokemon" />
                         <span>Show each type's best/worst Pokémon</span></td>

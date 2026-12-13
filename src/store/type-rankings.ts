@@ -6,6 +6,14 @@ import { getPokemonData, hasPokedexData } from "../utils/pokemon/pokedex";
 import { types as TYPE_ORDER } from "../utils/pokemon/types";
 import { computeTypeBreakdown, rankTypes, type DualTypeMode, type TypeStatKey, type TypedRun } from "../utils/type-stats";
 
+export type TypeRankingsLayout = "wide" | "tall";
+
+/** Pixel size of the exported PNG for each layout. */
+export const TYPE_RANKINGS_SIZE: Record<TypeRankingsLayout, { width: number, height: number }> = {
+    wide: { width: 1920, height: 1080 },
+    tall: { width: 640, height: 1080 },
+};
+
 /** Metrics a type ranking can be built on, in menu order. */
 export const TYPE_RANKING_METRICS: MetricKeys[] = [
     "realtime", "gametime", "level", "resets", "blackouts", "faults",
@@ -43,6 +51,8 @@ export const useTypeRankings = defineStore("type-rankings", () => {
     /** Types with fewer Pokémon than this are left off the ranking. */
     const minCount = ref(1);
     const showPokemon = ref(true);
+    /** "wide": the 1920x1080 card; "tall": one 640x1080 column, three of which fill a 1080p screen. */
+    const layout = ref<TypeRankingsLayout>("wide");
 
     const game = computed(() => tierlist.activeTierlist.game);
     const hasTypes = computed(() => hasPokedexData(game.value));
@@ -108,7 +118,7 @@ export const useTypeRankings = defineStore("type-rankings", () => {
     })[tierlist.activeCategory]);
 
     return {
-        active, metric, stat, dualMode, minCount, showPokemon,
+        active, metric, stat, dualMode, minCount, showPokemon, layout,
         game, hasTypes, availableMetrics, breakdown, ranking, unfinished, invalidRuns, categoryLabel,
         breakdownFor, runsFor,
     };
