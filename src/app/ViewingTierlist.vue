@@ -670,7 +670,8 @@ async function captureImprovement(fontEmbedCSS: string): Promise<string> {
     const el = improvementGraphic.value?.root;
     if (!el) throw new Error('The improvement graphic is not shown');
     await Promise.all(Array.from(el.querySelectorAll('img')).map(img => img.decode().catch(() => undefined)));
-    return htmlToImage.toPng(el, { width: 1920, height: 1080, pixelRatio: 1, cacheBust: false, fontEmbedCSS });
+    // The graphic is only as tall as its content, so the PNG is cropped to it.
+    return htmlToImage.toPng(el, { width: 1920, height: Math.ceil(el.offsetHeight), pixelRatio: 1, cacheBust: false, fontEmbedCSS });
 }
 
 function listFilePrefix(): string {

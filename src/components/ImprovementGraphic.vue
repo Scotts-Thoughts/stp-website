@@ -8,7 +8,7 @@ import {
     IMPROVEMENT_METRICS, direction, formatDelta, formatValue, formatPct, formatOverall,
     type ImprovementCell, type ImprovementRow,
 } from '../utils/improvement';
-import { STP, typeColour, withAlpha, mix } from '../utils/stp-graphics';
+import { STP, typeColour, withAlpha, barGradient } from '../utils/stp-graphics';
 
 /**
  * Metric Improvements, 1920x1080, drawn like the Type Rankings graphic (the Battle Simulator's
@@ -70,9 +70,12 @@ const headline = computed(() => formatOverall(improvement.overall[0]));
 
 // The card is only as tall as its content (the PNG is cropped to it), at most 1080. Rows keep a
 // comfortable height and shrink only when there are many: 24 rows (23 Pokémon and Overall)
-// leave ~24px each. ROW_GAP keeps neighbouring bars apart.
-const BODY = 760, ROW_GAP = 7;
+// leave ~27px each. Each cell is a line of text over a thin bar (a fifth of the row, 5-10px),
+// like the Type Rankings bars, so rows sit apart on their stripes.
+const BODY = 760, ROW_GAP = 4;
 const rowH = computed(() => Math.min(54, Math.floor(BODY / (listRows.value.length + 1)) - ROW_GAP));
+const trackH = computed(() => Math.max(5, Math.min(10, Math.round(rowH.value * 0.2))));
+const trackGap = computed(() => Math.max(3, Math.min(8, Math.round(rowH.value * 0.12))));
 // Capped so the change, its % and old → new still fit a cell when there are few rows.
 const rowFont = computed(() => Math.max(15, Math.min(19, Math.round(rowH.value * 0.62))));
 
@@ -86,10 +89,9 @@ function barStyle(i: number, cell: ImprovementCell) {
     if (cell.missing || cell.pct === null) return { width: '0%' };
     const d = direction(IMPROVEMENT_METRICS[i].kind, cell);
     if (!d) return { width: '0%' };
-    const colour = d < 0 ? STP.good : STP.bad;
     return {
         width: Math.min(100, Math.abs(cell.pct)) + '%',
-        background: `linear-gradient(90deg, ${withAlpha(mix(colour, '#000000', 0.35), 0.55)}, ${withAlpha(colour, 0.75)})`,
+        background: barGradient(d < 0 ? STP.good : STP.bad), // as Type Rankings' bars
     };
 }
 
@@ -162,7 +164,7 @@ const cardStyle = computed(() => ({
                 </div>
 
                 <!-- Every Pokémon -->
-                <div v-else class="list-body" :style="{ '--row-h': rowH + 'px', '--row-font': rowFont + 'px' }">
+                <div v-else class="list-body" :style="{ '--row-h': rowH + 'px', '--row-font': rowFont + 'px', '--track-h': trackH + 'px', '--track-gap': trackGap + 'px' }">
                     <div class="grid heads">
                         <div class="h">Pokémon</div>
                         <div class="h" v-for="m in IMPROVEMENT_METRICS" :key="m.key">{{ m.title }}</div>
@@ -176,18 +178,22 @@ const cardStyle = computed(() => ({
                         <div v-if="row.pending" class="wait">New results coming soon</div>
                         <template v-else>
                             <div v-for="(cell, i) in row.cells" :key="i" class="cell" :class="cellClass(i, cell)">
-                                <div class="bar" :style="barStyle(i, cell)"></div>
-                                <span class="big">{{ deltaText(i, cell) }}</span>
-                                <span class="pct">{{ formatPct(cell) }}</span>
-                                <span class="small">{{ spanText(i, cell) }}</span>
+                                <div class="cell-text">
+                                    <span class="big">{{ deltaText(i, cell) }}</span>
+                                    <span class="pct">{{ formatPct(cell) }}</span>
+                                    <span class="small">{{ spanText(i, cell) }}</span>
+                                </div>
+                                <div class="track"><div class="bar" :style="barStyle(i, cell)"></div></div>
                             </div>
                         </template>
                     </div>
                     <div class="grid row overall">
                         <div class="mon"><span class="overall-label">Overall</span></div>
                         <div v-for="(pct, i) in improvement.overall" :key="i" class="cell avg">
-                            <span class="big">{{ formatOverall(pct) }}</span>
-                            <span class="small">change in total</span>
+                            <div class="cell-text">
+                                <span class="big">{{ formatOverall(pct) }}</span>
+                                <span class="small">change in total</span>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -202,23 +208,20 @@ const cardStyle = computed(() => ({
     left: 0;
     top: 0;
     width: 1920px;
-    height: 1080px;
+    padding: 40px;
+    box-sizing: border-box;
     font-family: 'stp-play', 'play', sans-serif;
     color: #F3F4F7;
     text-align: left;
     pointer-events: none;
 }
 .card-edge {
-    position: absolute;
-    left: 40px;
-    top: 40px;
+    position: relative;
     width: 1840px;
-    height: 1000px;
 }
 .card {
-    position: absolute;
-    inset: 0;
-    padding: 0 50px;
+    position: relative;
+    padding: 0 50px 30px;
     display: flex;
     flex-direction: column;
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07), inset 0 0 0 7px rgba(255, 255, 255, 0.0), inset 0 0 0 8px rgba(255, 255, 255, 0.03);
@@ -259,30 +262,13 @@ header {
     background: rgba(255, 255, 255, 0.16);
     flex-shrink: 0;
 }
-.footer-rule {
-    margin-top: auto;
-}
-.note {
-    height: 78px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    font-weight: 400;
-    font-size: 24px;
-    color: #9AA1B2;
-    white-space: nowrap;
-    overflow: hidden;
-}
 
 /* ── The list ── */
 .list-body {
-    flex: 1;
-    min-height: 0;
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    gap: 3px;
-    padding: 12px 0 10px;
+    gap: 4px; /* ROW_GAP */
+    padding-top: 14px;
 }
 .grid {
     display: grid;
@@ -308,7 +294,7 @@ header {
     height: var(--row-h);
     flex-shrink: 0;
 }
-.row.striped .mon {
+.row.striped {
     background: linear-gradient(90deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0));
 }
 .mon {
@@ -339,26 +325,32 @@ header {
     overflow: hidden;
     text-overflow: ellipsis;
 }
+/* A cell: the change on one line, a thin bar under it (as the Type Rankings bars). */
 .cell {
-    position: relative;
     height: 100%;
+    min-width: 0;
     display: flex;
-    align-items: center;
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--track-gap);
+    padding: 0 8px;
+}
+.cell-text {
+    display: flex;
+    align-items: baseline;
     gap: 8px;
-    padding: 0 10px;
-    border-radius: 4px;
+    line-height: 1;
+}
+.cell .track {
+    flex: none;
+    height: var(--track-h);
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.06);
     overflow: hidden;
-    background: rgba(255, 255, 255, 0.04);
 }
 .cell .bar {
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    border-radius: 4px;
-}
-.cell > span {
-    position: relative;
+    height: 100%;
+    border-radius: 3px;
 }
 .big {
     font-weight: 700;
@@ -411,8 +403,11 @@ header {
     font-size: var(--row-font);
     color: #F2C14E;
 }
-.cell.avg {
-    background: rgba(242, 193, 78, 0.10);
+.overall {
+    background: linear-gradient(90deg, rgba(242, 193, 78, 0.10), rgba(242, 193, 78, 0));
+}
+.cell.avg .cell-text {
+    align-items: baseline;
 }
 .cell.avg .big {
     color: #F2C14E;
@@ -421,11 +416,9 @@ header {
 
 /* ── One Pokémon ── */
 .single-body {
-    flex: 1;
-    min-height: 0;
     display: flex;
     gap: 50px;
-    padding: 24px 0 22px;
+    padding-top: 24px;
 }
 .portrait {
     width: 560px;
